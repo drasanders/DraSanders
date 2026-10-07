@@ -186,6 +186,7 @@ textarea.form-input { resize:vertical; min-height:70px; }
 .alert-success { background:#E0F5E8; color:var(--green-d); }
 .alert-error   { background:#FFE8E8; color:#C84A4A; }
 .alert-info    { background:#E0F0FF; color:var(--blue-d); }
+.alert-warning { background:#FFF4D6; color:#8A6A10; border:1.5px solid #F0D890; }
 
 /* LOADING */
 .loading { display:flex; align-items:center; justify-content:center; padding:40px; color:var(--text-light); font-weight:600; gap:10px; }
@@ -2526,7 +2527,7 @@ textarea.form-input { resize:vertical; min-height:70px; }
           <div style="display:flex;align-items:center;gap:10px;">
             <div style="display:flex;align-items:center;gap:8px;">
               <div style="font-size:11px;font-weight:700;color:var(--text-light);">Fecha</div>
-              <input class="form-input" id="c-fecha" type="date" style="width:160px;padding:7px 12px;font-size:13px;">
+              <input class="form-input" id="c-fecha" type="date" onchange="calcularIMC()" style="width:160px;padding:7px 12px;font-size:13px;">
               <div style="font-size:11px;font-weight:700;color:var(--text-light);">Hora</div>
               <input class="form-input" id="c-hora" type="time" style="width:120px;padding:7px 12px;font-size:13px;">
             </div>
@@ -2710,7 +2711,7 @@ textarea.form-input { resize:vertical; min-height:70px; }
           </div>
 
           <div style="display:flex;gap:10px;flex-wrap:wrap;">
-            <button class="btn btn-primary" onclick="guardarConsulta()">💾 Guardar consulta</button>
+            <button class="btn btn-primary" id="btn-guardar-consulta" onclick="guardarConsulta()">💾 Guardar consulta</button>
             <button class="btn btn-ghost" onclick="imprimirNotaConsulta()">🖨 Imprimir nota</button>
             <button class="btn btn-ghost" onclick="imprimirRecetaConsulta()">🖨 Imprimir receta</button>
             <button class="btn btn-ghost" id="btn-cancelar-consulta" onclick="cancelarConsulta()">✕ Cancelar</button>
@@ -3332,6 +3333,7 @@ async function arrancarSistema() {
   }
 
   await cargarTodo();
+  avisarBorradorPendiente();
 }
 
 async function cargarTodo() {
@@ -3348,7 +3350,7 @@ async function cargarTodo() {
 // ==================== PACIENTES ====================
 async function cargarPacientes() {
   try {
-    pacientes = await api('GET', 'pacientes', null, '?order=created_at.desc');
+    pacientes = await apiTodos('pacientes', '?order=created_at.desc,id.asc');
     // Ordenar A-Z por defecto al cargar
     const listaSorted = pacientes.slice().sort((a,b) => a.nombre.localeCompare(b.nombre,'es',{sensitivity:'base'}));
     renderPacientesTabla(listaSorted);
@@ -3477,7 +3479,7 @@ async function cargarDashboard() {
   // Consultas este mes
   try {
     const hoy = new Date();
-    const inicio = new Date(hoy.getFullYear(), hoy.getMonth(), 1).toISOString().split('T')[0];
+    const inicio = fechaLocal(new Date(hoy.getFullYear(), hoy.getMonth(), 1));
     const consultas = await api('GET','consultas',null,`?fecha=gte.${inicio}&select=id`);
     if(document.getElementById('stat-consultas')) document.getElementById('stat-consultas').textContent = consultas.length;
   } catch(e) { if(document.getElementById('stat-consultas')) document.getElementById('stat-consultas').textContent = '0'; }
@@ -3509,12 +3511,12 @@ async function cargarControlNinoSano() {
 
   try {
     // Última consulta de cada paciente (cualquier motivo)
-    const todasConsultas = await api('GET','consultas',null,'?select=paciente_id,fecha&order=fecha.desc');
+    const todasConsultas = await apiTodos('consultas','?select=paciente_id,fecha&order=fecha.desc,id.asc');
     const ultimaConsultaPorPaciente = {};
     todasConsultas.forEach(c => { if (!ultimaConsultaPorPaciente[c.paciente_id]) ultimaConsultaPorPaciente[c.paciente_id] = c.fecha; });
 
     // Pacientes con una cita futura ya agendada (se ocultan de la lista)
-    const ahoraISO = hoy.toISOString();
+    const ahoraISO = fechaHoraLocal(hoy);
     const proximasCitas = await api('GET','citas',null,`?fecha_hora=gte.${ahoraISO}&select=paciente_id`);
     const idsConCitaFutura = new Set(proximasCitas.map(c => c.paciente_id));
 
@@ -3582,7 +3584,7 @@ async function cargarCumpleanerosMes() {
   // Revisar la próxima cita agendada de cada uno (cualquier fecha futura, no solo este mes)
   let citaPorPaciente = {};
   try {
-    const ahoraISO = hoy.toISOString();
+    const ahoraISO = fechaHoraLocal(hoy);
     const idsLista = cumpleaneros.map(p => p.id).join(',');
     const proximasCitas = await api('GET','citas',null,`?paciente_id=in.(${idsLista})&fecha_hora=gte.${ahoraISO}&order=fecha_hora.asc&select=paciente_id,fecha_hora`);
     proximasCitas.forEach(c => { if (!citaPorPaciente[c.paciente_id]) citaPorPaciente[c.paciente_id] = c.fecha_hora; });
@@ -4019,6 +4021,60 @@ function fechaLocal(date) {
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }
 
+// Fecha y hora local (sin zona horaria), igual al formato en que se guardan las citas
+function fechaHoraLocal(date) {
+  const d = date || new Date();
+  return `${fechaLocal(d)}T${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:00`;
+}
+
+// Escapa texto antes de insertarlo en HTML (evita que comillas o < > rompan la pantalla o se pierda texto)
+function escHtml(v) {
+  if (v === null || v === undefined) return '';
+  return String(v)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+// Nombre normalizado: sin acentos, minúsculas y espacios simples (para detectar duplicados)
+function normalizarNombre(n) {
+  return String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g,'')
+    .toLowerCase().replace(/\s+/g,' ').trim();
+}
+
+// Descarga TODOS los registros (Supabase entrega máximo 1000 por consulta)
+async function apiTodos(table, params = '') {
+  const LOTE = 1000;
+  let todos = [];
+  for (let offset = 0; offset < 200000; offset += LOTE) {
+    const sep = params.includes('?') ? '&' : '?';
+    const lote = await api('GET', table, null, `${params}${sep}limit=${LOTE}&offset=${offset}`);
+    todos = todos.concat(lote);
+    if (lote.length < LOTE) break;
+  }
+  return todos;
+}
+
+// Busca pacientes ya registrados con un nombre igual o muy parecido. Devuelve true si se puede continuar.
+function confirmarSiHayDuplicado(nombre) {
+  const norm = normalizarNombre(nombre);
+  if (!norm) return true;
+  const palabras = norm.split(' ');
+  const parecidos = pacientes.filter(p => {
+    const pn = normalizarNombre(p.nombre);
+    if (pn === norm) return true;
+    // Mismo nombre de pila y mismos apellidos aunque falte o sobre un segundo nombre
+    const pp = pn.split(' ');
+    return palabras.length >= 3 && pp.length >= 3 &&
+      pp[0] === palabras[0] &&
+      pp.slice(-2).join(' ') === palabras.slice(-2).join(' ');
+  });
+  if (!parecidos.length) return true;
+  const lista = parecidos.slice(0, 5).map(p =>
+    `• ${p.nombre}${p.fecha_nacimiento ? ' (nac. ' + new Date(p.fecha_nacimiento + 'T12:00:00').toLocaleDateString('es-MX') + ')' : ''}`
+  ).join('\n');
+  return confirm(`⚠️ Ya existe un paciente con un nombre igual o muy parecido:\n\n${lista}\n\nSi es el mismo niño, cancela y búscalo en la lista para no crear un expediente duplicado.\n\n¿Registrar de todos modos como paciente NUEVO?`);
+}
+
 let calFecha = new Date();
 let calVista = 'semana';
 let calCitas = [];
@@ -4277,7 +4333,7 @@ function renderEventosAbsoluto(citas, fechaStr) {
     const durMin = c.duracion || DURACION_DEFAULT_TIPO[c.tipo] || 40;
     const height = Math.max(25,(durMin/30)*SLOT_H);
     const p = pacientes.find(p=>p.id===c.paciente_id);
-    const nombre = p ? p.nombre : (c.nombre_paciente_web || 'Cita web');
+    const nombre = escHtml(p ? p.nombre : (c.nombre_paciente_web || 'Cita sin paciente'));
     const tipo = c.tipo||'privado';
     const dotClass = `status-${c.estado||'pendiente'}-dot`;
     const pagado = c.monto?`<div style="font-size:10px;font-weight:700;color:var(--green-d);">💰 $${c.monto}</div>`:'';
@@ -4415,11 +4471,11 @@ function editarCita(id) {
   if (esCitaWeb) {
     // Mostrar datos que dejó el paciente en el formulario web
     const datos = [
-      c.nombre_paciente_web ? '👶 ' + c.nombre_paciente_web : '',
-      c.nombre_tutor_web    ? '👤 Tutor: ' + c.nombre_tutor_web : '',
-      c.telefono_web        ? '📞 ' + c.telefono_web : '',
+      c.nombre_paciente_web ? '👶 ' + escHtml(c.nombre_paciente_web) : '',
+      c.nombre_tutor_web    ? '👤 Tutor: ' + escHtml(c.nombre_tutor_web) : '',
+      c.telefono_web        ? '📞 ' + escHtml(c.telefono_web) : '',
       c.fecha_nacimiento_web? '🎂 ' + new Date(c.fecha_nacimiento_web + 'T12:00:00').toLocaleDateString('es-MX') : '',
-      c.motivo              ? '📋 ' + c.motivo : ''
+      c.motivo              ? '📋 ' + escHtml(c.motivo) : ''
     ].filter(Boolean).join('<br>');
     document.getElementById('ec-web-datos').innerHTML = datos;
 
@@ -4486,6 +4542,7 @@ async function guardarPaciente() {
   const nombre = document.getElementById('np-nombre').value.trim();
   const fecha = document.getElementById('np-fecha').value;
   if (!nombre || !fecha) { showAlert('pacientes-alert','Por favor llena nombre y fecha de nacimiento','error'); return; }
+  if (!confirmarSiHayDuplicado(nombre)) return;
 
   const data = {
     nombre,
@@ -4557,9 +4614,9 @@ async function verPaciente(id) {
               ${c.temperatura ? `<span class="badge badge-peach">🌡 ${c.temperatura}°C</span>` : ''}
             </div>
           </div>
-          ${c.motivo ? `<div style="font-weight:700;font-size:13px;margin-bottom:4px;">📋 ${c.motivo}</div>` : ''}
-          ${c.diagnostico ? `<div style="font-size:12px;color:var(--text-light);">${c.diagnostico}</div>` : ''}
-          ${c.plan ? `<div style="font-size:12px;margin-top:6px;padding:8px 10px;background:var(--bg);border-radius:8px;"><strong>Plan:</strong> ${c.plan}</div>` : ''}
+          ${c.motivo ? `<div style="font-weight:700;font-size:13px;margin-bottom:4px;">📋 ${escHtml(c.motivo)}</div>` : ''}
+          ${c.diagnostico ? `<div style="font-size:12px;color:var(--text-light);">${escHtml(c.diagnostico)}</div>` : ''}
+          ${c.plan ? `<div style="font-size:12px;margin-top:6px;padding:8px 10px;background:var(--bg);border-radius:8px;"><strong>Plan:</strong> ${escHtml(c.plan)}</div>` : ''}
         </div>`).join('');
     }
   } catch(e) {
@@ -5203,6 +5260,7 @@ async function guardarCita() {
     if (!nombre || !nacimiento) {
       showAlert('ncp-alert','Nombre y fecha de nacimiento son requeridos','error'); return;
     }
+    if (!confirmarSiHayDuplicado(nombre)) return;
     try {
       const nuevo = await api('POST','pacientes',{
         nombre,
@@ -5249,18 +5307,33 @@ async function guardarCita() {
 }
 
 function filtrarPacientesConsulta() {
-  const q = document.getElementById('search-consulta-paciente').value.toLowerCase();
-  const filtrados = q.length > 1 ? pacientes.filter(p => p.nombre.toLowerCase().includes(q)) : [];
+  const input = document.getElementById('search-consulta-paciente');
+  // Si se modifica el buscador después de elegir paciente, se quita la selección
+  // para que la nota NO se guarde en el paciente anterior por error
+  if (pacienteConsultaId) {
+    const sel = pacientes.find(x => x.id === pacienteConsultaId);
+    if (!sel || input.value.trim() !== sel.nombre) {
+      pacienteConsultaId = null;
+      const tit = document.getElementById('consulta-paciente-nombre');
+      if (tit) tit.textContent = '⚠️ Selecciona un paciente de la lista';
+    }
+  }
+  const q = normalizarNombre(input.value);
+  const filtrados = q.length > 1 ? pacientes.filter(p => normalizarNombre(p.nombre).includes(q)) : [];
   if (!filtrados.length) {
     document.getElementById('lista-pacientes-consulta').innerHTML = q.length > 1 ? `<div style="color:var(--text-light);font-size:13px;font-weight:600;padding:10px;">No se encontraron pacientes</div>` : '';
     return;
   }
-  document.getElementById('lista-pacientes-consulta').innerHTML = filtrados.slice(0,5).map(p => `
+  document.getElementById('lista-pacientes-consulta').innerHTML = filtrados.slice(0,8).map(p => `
     <div onclick="seleccionarPacienteConsulta('${p.id}')" style="display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:var(--radius-sm);cursor:pointer;border:1.5px solid var(--border);margin-bottom:8px;transition:all 0.2s;" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background='white'">
-      <div class="p-avatar" style="background:${avatarColor(p.nombre)}">${p.nombre.charAt(0)}</div>
+      <div class="p-avatar" style="background:${avatarColor(p.nombre)}">${escHtml(p.nombre.charAt(0))}</div>
       <div>
-        <div style="font-weight:700;">${p.nombre}</div>
-        <div style="font-size:11px;color:var(--text-light);">${p.fecha_nacimiento ? calcEdad(p.fecha_nacimiento) : ''} ${p.alergias ? '• ⚠ '+p.alergias : ''}</div>
+        <div style="font-weight:700;">${escHtml(p.nombre)}</div>
+        <div style="font-size:11px;color:var(--text-light);">
+          ${p.fecha_nacimiento ? '🎂 ' + new Date(p.fecha_nacimiento+'T12:00:00').toLocaleDateString('es-MX') + ' · ' + calcEdad(p.fecha_nacimiento) : ''}
+          ${p.nombre_mama ? ' · Mamá: ' + escHtml(p.nombre_mama) : ''}
+          ${p.alergias ? ' · ⚠ ' + escHtml(p.alergias) : ''}
+        </div>
       </div>
     </div>`).join('');
 }
@@ -5269,32 +5342,159 @@ async function seleccionarPacienteConsulta(id) {
   const p = pacientes.find(x => x.id === id);
   if (!p) return;
 
-  // Limpiar campos del formulario antes de cargar el nuevo paciente
-  limpiarConsultaCampos();
+  const anterior = pacienteConsultaId;
+  if (formConsultaTieneDatos()) {
+    // Ya hay algo escrito: NUNCA se borra sin preguntar
+    if (anterior !== id) {
+      const conservar = confirm(`Ya hay datos capturados en esta nota.\n\n¿Quieres CONSERVARLOS en la nota de:\n${p.nombre}?\n\nAceptar = conservar lo que escribiste\nCancelar = empezar una nota en blanco`);
+      if (!conservar) limpiarConsultaCampos();
+    }
+  } else {
+    limpiarConsultaCampos();
+  }
 
   pacienteConsultaId = id;
   document.getElementById('search-consulta-paciente').value = p.nombre;
   document.getElementById('lista-pacientes-consulta').innerHTML = '';
   document.getElementById('consulta-paciente-nombre').textContent = `🩺 Consulta — ${p.nombre}`;
-  // Set today's date and current time as default
-  const hoy = new Date().toISOString().split('T')[0];
-  const horaActual = new Date().toTimeString().slice(0,5);
-  document.getElementById('c-fecha').value = hoy;
-  document.getElementById('c-hora').value = horaActual;
+  // Fecha y hora LOCALES (antes se usaba UTC y después de las 18:00 quedaba con fecha del día siguiente)
+  if (!document.getElementById('c-fecha').value) document.getElementById('c-fecha').value = fechaLocal();
+  if (!document.getElementById('c-hora').value) document.getElementById('c-hora').value = new Date().toTimeString().slice(0,5);
   document.getElementById('form-consulta-panel').style.display = '';
 
-  // Precargar la exploración física de la última consulta (si la tiene), para solo editarla
+  // ¿Hay un borrador sin guardar de este paciente?
+  if (!formConsultaTieneDatos()) {
+    const b = leerBorradorConsulta();
+    if (b && b.pacienteId === id) {
+      const cuando = new Date(b.ts).toLocaleString('es-MX', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' });
+      if (confirm(`📝 Hay una nota SIN GUARDAR de ${p.nombre} (capturada el ${cuando}).\n\n¿Quieres recuperarla?\n\nAceptar = recuperar\nCancelar = descartarla y empezar en blanco`)) {
+        restaurarBorradorConsulta(b);
+        calcularIMC();
+        return;
+      }
+      borrarBorradorConsulta();
+    }
+  }
+
+  // Precargar la exploración física de la última consulta (si la tiene y el campo está vacío)
   try {
-    const anteriores = await api('GET','consultas',null,`?paciente_id=eq.${id}&order=fecha.desc&limit=1`);
+    const exploracionEl = document.getElementById('c-exploracion');
     const hint = document.getElementById('c-exploracion-hint');
-    if (anteriores.length && anteriores[0].exploracion) {
-      document.getElementById('c-exploracion').value = anteriores[0].exploracion;
-      if (hint) hint.style.display = '';
-    } else if (hint) {
-      hint.style.display = 'none';
+    if (!exploracionEl.value.trim()) {
+      const anteriores = await api('GET','consultas',null,`?paciente_id=eq.${id}&order=fecha.desc,hora.desc&limit=1`);
+      if (pacienteConsultaId !== id) return; // se cambió de paciente mientras cargaba
+      if (anteriores.length && anteriores[0].exploracion && !exploracionEl.value.trim()) {
+        exploracionEl.value = anteriores[0].exploracion;
+        exploracionPrecargada = anteriores[0].exploracion;
+        if (hint) hint.style.display = '';
+      } else if (hint) {
+        hint.style.display = 'none';
+      }
     }
   } catch(e) { console.error('Error cargando exploración física anterior:', e); }
+  calcularIMC();
 }
+
+// ==================== BORRADOR LOCAL DE CONSULTA ====================
+// Mientras escribes, la nota se respalda en este navegador. Si falla el guardado,
+// se va el internet o cierras la pestaña, se puede recuperar.
+const CAMPOS_CONSULTA = ['c-fecha','c-hora','c-peso','c-talla','c-temp','c-fc','c-fr','c-spo2','c-ta','c-pc','c-pb',
+  'c-motivo','c-subjetivo','c-exploracion','c-diagnostico','c-pronostico','c-tratamiento','c-plan','c-seguimiento'];
+const BORRADOR_KEY = 'pediatra_borrador_consulta';
+let exploracionPrecargada = '';
+let _borradorTimer = null;
+let guardandoConsulta = false;
+
+function formConsultaTieneDatos() {
+  const clinicos = CAMPOS_CONSULTA.filter(id => id !== 'c-fecha' && id !== 'c-hora');
+  const hayTexto = clinicos.some(id => {
+    const el = document.getElementById(id);
+    if (!el || !el.value.trim()) return false;
+    if (id === 'c-exploracion' && exploracionPrecargada && el.value === exploracionPrecargada) return false;
+    return true;
+  });
+  return hayTexto || (cie10Diagnosticos && cie10Diagnosticos.length > 0) || (estudiosLista && estudiosLista.length > 0);
+}
+
+function guardarBorradorConsulta() {
+  try {
+    if (!pacienteConsultaId || !formConsultaTieneDatos()) return;
+    const p = pacientes.find(x => x.id === pacienteConsultaId);
+    const campos = {};
+    CAMPOS_CONSULTA.forEach(id => { const el = document.getElementById(id); if (el) campos[id] = el.value; });
+    localStorage.setItem(BORRADOR_KEY, JSON.stringify({
+      pacienteId: pacienteConsultaId, pacienteNombre: p ? p.nombre : '', ts: Date.now(),
+      campos, cie10: cie10Diagnosticos || [], estudios: estudiosLista || []
+    }));
+  } catch(e) { console.warn('No se pudo guardar el borrador:', e); }
+}
+
+function programarBorradorConsulta() {
+  clearTimeout(_borradorTimer);
+  _borradorTimer = setTimeout(guardarBorradorConsulta, 700);
+}
+
+function leerBorradorConsulta() {
+  try { return JSON.parse(localStorage.getItem(BORRADOR_KEY) || 'null'); } catch(e) { return null; }
+}
+
+function borrarBorradorConsulta() {
+  clearTimeout(_borradorTimer);
+  try { localStorage.removeItem(BORRADOR_KEY); } catch(e) {}
+  const aviso = document.getElementById('aviso-borrador-flotante');
+  if (aviso) aviso.remove();
+}
+
+function restaurarBorradorConsulta(b) {
+  Object.entries(b.campos || {}).forEach(([id, val]) => { const el = document.getElementById(id); if (el) el.value = val || ''; });
+  cie10Diagnosticos = Array.isArray(b.cie10) ? b.cie10 : [];
+  renderDiagnosticos();
+  estudiosLista = Array.isArray(b.estudios) ? b.estudios : [];
+  renderEstudiosLista();
+  exploracionPrecargada = '';
+  const hint = document.getElementById('c-exploracion-hint');
+  if (hint) hint.style.display = 'none';
+}
+
+function abrirBorradorConsulta() {
+  const b = leerBorradorConsulta();
+  if (!b) return;
+  if (!pacientes.find(x => x.id === b.pacienteId)) { alert('El paciente de este borrador ya no existe en el sistema.'); return; }
+  showView('nueva-consulta');
+  seleccionarPacienteConsulta(b.pacienteId);
+}
+
+// Aviso flotante al abrir el sistema si quedó una nota sin guardar
+function avisarBorradorPendiente() {
+  const b = leerBorradorConsulta();
+  if (!b || document.getElementById('aviso-borrador-flotante')) return;
+  const cuando = new Date(b.ts).toLocaleString('es-MX', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' });
+  const div = document.createElement('div');
+  div.id = 'aviso-borrador-flotante';
+  div.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:9999;max-width:360px;background:#FFF4D6;color:#6A5010;border:1.5px solid #F0D890;border-radius:12px;padding:14px 16px;box-shadow:0 8px 24px rgba(0,0,0,0.15);font-size:13px;font-weight:600;';
+  div.innerHTML = `📝 Tienes una nota <b>sin guardar</b> de <b>${escHtml(b.pacienteNombre || 'un paciente')}</b> (${escHtml(cuando)}).
+    <div style="display:flex;gap:8px;margin-top:10px;">
+      <button class="btn btn-primary btn-sm" onclick="abrirBorradorConsulta()">Abrir nota</button>
+      <button class="btn btn-ghost btn-sm" onclick="if(confirm('¿Descartar definitivamente esta nota sin guardar?')) borrarBorradorConsulta()">Descartar</button>
+    </div>`;
+  document.body.appendChild(div);
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const panel = document.getElementById('form-consulta-panel');
+  if (panel) ['input','change','click'].forEach(ev => panel.addEventListener(ev, programarBorradorConsulta));
+});
+
+// Aviso del navegador si intentas cerrar o recargar con una nota sin guardar
+window.addEventListener('beforeunload', (e) => {
+  try {
+    if (pacienteConsultaId && formConsultaTieneDatos()) {
+      guardarBorradorConsulta();
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  } catch(err) {}
+});
 
 let consultaOrigen = null; // id del paciente desde cuyo expediente se abrió la nota
 
@@ -5307,6 +5507,8 @@ function volverAlExpediente() {
 }
 
 function cancelarConsulta() {
+  if (formConsultaTieneDatos() && !confirm('¿Descartar esta nota? Lo que escribiste NO se ha guardado y se perderá.')) return;
+  borrarBorradorConsulta();
   if (consultaOrigen) {
     volverAlExpediente();
   } else {
@@ -5337,15 +5539,23 @@ function openNuevaConsultaParaPaciente() {
 }
 
 async function guardarConsulta() {
-  if (!pacienteConsultaId) { showAlert('consulta-alert','Por favor selecciona un paciente','error'); return; }
+  if (guardandoConsulta) return;
+  if (!pacienteConsultaId) {
+    showAlert('consulta-alert','⚠️ Selecciona un paciente de la lista antes de guardar.','error');
+    alert('⚠️ No hay paciente seleccionado.\n\nBusca y selecciona al paciente en la lista antes de guardar. Lo que escribiste se conserva.');
+    return;
+  }
   const motivo = document.getElementById('c-motivo').value.trim();
-  if (!motivo) { showAlert('consulta-alert','Por favor escribe el motivo de consulta','error'); return; }
+  if (!motivo) { showAlert('consulta-alert','Por favor escribe el motivo de consulta','error'); document.getElementById('c-motivo').focus(); return; }
 
+  const pac = pacientes.find(x => x.id === pacienteConsultaId);
+  const nombrePac = pac ? pac.nombre : 'el paciente seleccionado';
   const fechaSeleccionada = document.getElementById('c-fecha').value || fechaLocal();
   const horaSeleccionada = document.getElementById('c-hora').value || new Date().toTimeString().slice(0,5);
   const esHistorica = fechaSeleccionada < fechaLocal();
 
   const est = leerEstudiosParaGuardar();
+  const imcTxt = document.getElementById('imc-valor').textContent;
   const data = {
     paciente_id: pacienteConsultaId,
     fecha: fechaSeleccionada,
@@ -5359,7 +5569,7 @@ async function guardarConsulta() {
     tension_arterial: document.getElementById('c-ta').value || null,
     perimetro_cefalico: document.getElementById('c-pc').value || null,
     perimetro_braquial: document.getElementById('c-pb').value || null,
-    imc: document.getElementById('imc-valor').textContent !== '—' ? document.getElementById('imc-valor').textContent : null,
+    imc: imcTxt && imcTxt !== '—' ? imcTxt : null,
     motivo,
     subjetivo: document.getElementById('c-subjetivo').value,
     exploracion: document.getElementById('c-exploracion').value,
@@ -5374,38 +5584,55 @@ async function guardarConsulta() {
     seguimiento: document.getElementById('c-seguimiento').value,
   };
 
+  // Respaldo local antes de intentar guardar
+  guardarBorradorConsulta();
+  guardandoConsulta = true;
+  const btn = document.getElementById('btn-guardar-consulta');
+  const btnTxt = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Guardando...'; }
+
+  let avisoEstudios = '';
   try {
-    let guardado = false;
-    // Intentar guardar con todos los campos (incluyendo estudios)
+    let guardada = null;
     try {
-      await api('POST','consultas',data);
-      guardado = true;
+      guardada = await api('POST','consultas',data);
     } catch(e1) {
-      // Si falla, puede ser por columnas de estudios no existentes en BD
-      // Intentar sin esos campos
+      // Puede fallar por columnas de estudios inexistentes: se reintenta sin ellas, AVISANDO
       const dataSinEstudios = Object.assign({}, data);
       delete dataSinEstudios.estudios_lab;
       delete dataSinEstudios.estudios_imagenes;
       delete dataSinEstudios.estudios_otros;
       try {
-        await api('POST','consultas',dataSinEstudios);
-        guardado = true;
-        console.warn('Guardado sin campos de estudios. Error original:', e1.message);
+        guardada = await api('POST','consultas',dataSinEstudios);
+        const habiaEstudios = est.lab || est.otros || (est.imagenes && est.imagenes !== '[]');
+        if (habiaEstudios) avisoEstudios = e1.message;
       } catch(e2) {
         throw new Error(e2.message || e1.message);
       }
     }
-    if (guardado) {
-      const msg = esHistorica ? '✅ Nota histórica guardada correctamente' : '✅ Consulta guardada correctamente en el expediente';
-      const idPaciente = pacienteConsultaId;
-      limpiarConsulta();
-      consultaOrigen = null;
-      await cargarDashboard();
-      await verPacienteEnTab(idPaciente, 'consultas');
-      showAlert('exp-alert', msg, 'success');
+    // Confirmar que la base de datos realmente registró la nota
+    if (!Array.isArray(guardada) || !guardada.length || !guardada[0].id) {
+      throw new Error('La base de datos no confirmó el guardado de la nota.');
+    }
+
+    borrarBorradorConsulta();
+    const msg = (esHistorica ? '✅ Nota histórica guardada' : '✅ Consulta guardada') + ` en el expediente de <b>${escHtml(nombrePac)}</b>`;
+    const idPaciente = pacienteConsultaId;
+    limpiarConsulta();
+    consultaOrigen = null;
+    await cargarDashboard();
+    await verPacienteEnTab(idPaciente, 'consultas');
+    showAlert('exp-alert', msg, 'success');
+    if (avisoEstudios) {
+      showAlert('exp-alert', `⚠️ La nota se guardó, pero <b>SIN los estudios complementarios</b> (laboratorio, imagen u otros). Agrégalos editando la nota.<br><small>Detalle: ${escHtml(avisoEstudios)}</small>`, 'warning');
+      alert('⚠️ La nota se guardó, pero SIN los estudios complementarios.\n\nAbre la nota en el expediente y agrégalos con "Editar".');
     }
   } catch(e) {
-    showAlert('consulta-alert','❌ Error al guardar: '+e.message,'error');
+    showAlert('consulta-alert', `❌ <b>La nota NO se guardó.</b> No cierres esta pantalla; lo que escribiste sigue aquí y hay un respaldo en este navegador. Revisa tu conexión a internet e intenta de nuevo.<br><small>Detalle: ${escHtml(e.message)}</small>`, 'error');
+    alert('❌ LA NOTA NO SE GUARDÓ\n\nNo cierres esta pantalla: lo que escribiste sigue aquí y hay un respaldo en este navegador.\nRevisa tu conexión a internet e intenta guardar de nuevo.\n\nDetalle: ' + e.message);
+  } finally {
+    guardandoConsulta = false;
+    if (btn) { btn.disabled = false; btn.textContent = btnTxt || '💾 Guardar consulta'; }
   }
 }
 
@@ -5529,6 +5756,8 @@ function imprimirNotaConsulta() {
   _abrirVentanaNota(pac, fechaLabel, hora, {
     signosVitales, motivo, subjetivo, exploracion, diagnosticosCIE, diagnosticoLibre, pronostico, estudios, tratamiento, plan, seguimiento
   });
+  guardarBorradorConsulta();
+  showAlert('consulta-alert','🖨 Se abrió la impresión. Recuerda que esta nota <b>todavía NO está guardada</b>: da clic en "💾 Guardar consulta" para registrarla en el expediente.','warning');
 }
 
 function _abrirVentanaReceta(pac, fechaLabel, tratamiento, plan, seguimiento) {
@@ -5584,6 +5813,8 @@ function imprimirRecetaConsulta() {
   const fechaLabel = new Date(fecha+'T12:00:00').toLocaleDateString('es-MX',{day:'2-digit',month:'long',year:'numeric'});
 
   _abrirVentanaReceta(pac, fechaLabel, tratamiento, plan, seguimiento);
+  guardarBorradorConsulta();
+  showAlert('consulta-alert','🖨 Se abrió la receta. Recuerda que la nota <b>todavía NO está guardada</b>: da clic en "💾 Guardar consulta" para registrarla en el expediente.','warning');
 }
 
 function calcularIMC() {
@@ -5597,13 +5828,83 @@ function calcularIMC() {
   }
   const imc = peso / Math.pow(talla/100, 2);
   imcEl.textContent = imc.toFixed(1);
-  let color, texto, bg;
-  if (imc < 14)      { color='#C84A4A'; bg='#FFE8E8'; texto='⚠️ Bajo peso'; }
-  else if (imc < 18) { color='#4A9B6A'; bg='#E0F5E8'; texto='✅ Peso normal'; }
-  else if (imc < 22) { color='#B8A84A'; bg='#FFF8E0'; texto='⚠️ Sobrepeso'; }
-  else               { color='#C84A4A'; bg='#FFE8E8'; texto='⛔ Obesidad'; }
-  imcEl.style.color = color;
-  if (interpEl) interpEl.innerHTML = `<span style="font-size:11px;font-weight:700;padding:4px 12px;border-radius:20px;background:${bg};color:${color};">${texto}</span>`;
+  const p = pacientes.find(x => x.id === pacienteConsultaId);
+  const fechaRef = document.getElementById('c-fecha')?.value || fechaLocal();
+  const ev = evaluarEstadoNutricional(peso, talla, p?.fecha_nacimiento, p?.sexo, fechaRef);
+  imcEl.style.color = ev.color;
+  if (interpEl) interpEl.innerHTML = `<span style="font-size:11px;font-weight:700;padding:4px 12px;border-radius:20px;background:${ev.bg};color:${ev.color};">${ev.texto}</span>
+    ${ev.detalle ? `<span style="font-size:11px;color:var(--text-light);margin-left:8px;">${ev.detalle}</span>` : ''}`;
+}
+
+// Interpretación nutricional según edad y sexo:
+//  • < 2 años: peso para la longitud (OMS, puntuación Z)
+//  • 2 a 20 años: IMC para la edad (CDC 2000, percentiles)
+//  • > 20 años: puntos de corte de adulto
+function evaluarEstadoNutricional(peso, talla, fechaNac, sexo, fechaRef) {
+  const imc = peso / Math.pow(talla/100, 2);
+  const VERDE = { color:'#4A9B6A', bg:'#E0F5E8' }, AMARILLO = { color:'#9A7A10', bg:'#FFF4D6' },
+        NARANJA = { color:'#C86A30', bg:'#FFEBDD' }, ROJO = { color:'#C84A4A', bg:'#FFE8E8' },
+        GRIS = { color:'var(--text-light)', bg:'var(--bg)' };
+  if (!fechaNac || (sexo !== 'Masculino' && sexo !== 'Femenino')) {
+    return { ...GRIS, texto:'IMC sin interpretar', detalle:'Registra fecha de nacimiento y sexo del paciente para interpretarlo' };
+  }
+  const nac = new Date(fechaNac + 'T12:00:00'), ref = new Date(fechaRef + 'T12:00:00');
+  const meses = (ref - nac) / (1000*60*60*24*30.4375);
+  if (!(meses >= 0)) return { ...GRIS, texto:'IMC sin interpretar', detalle:'Revisa la fecha de nacimiento' };
+  const masc = sexo === 'Masculino';
+
+  // Interpolación lineal de una fila de tabla por su primera columna
+  const interpolar = (tabla, x) => {
+    const lo = [...tabla].filter(r => r[0] <= x).pop();
+    const hi = tabla.find(r => r[0] > x);
+    if (!lo) return hi; if (!hi) return lo;
+    const f = (x - lo[0]) / (hi[0] - lo[0]);
+    return lo.map((v, i) => i === 0 ? x : v + f * (hi[i] - v));
+  };
+
+  if (meses < 24) {
+    const tabla = masc ? WHO_WFL_BOYS : WHO_WFL_GIRLS;
+    if (talla < tabla[0][0] || talla > tabla[tabla.length-1][0]) {
+      return { ...GRIS, texto:'Fuera de rango P/L', detalle:'Longitud fuera de la tabla OMS (45–110 cm)' };
+    }
+    const sd = interpolar(tabla, talla).slice(1); // [-3,-2,-1,0,+1,+2,+3] DE
+    let z;
+    if (peso <= sd[0]) z = -3 - (sd[0] - peso) / (sd[1] - sd[0]);
+    else if (peso >= sd[6]) z = 3 + (peso - sd[6]) / (sd[6] - sd[5]);
+    else { for (let i = 0; i < 6; i++) if (peso >= sd[i] && peso <= sd[i+1]) { z = (i - 3) + (peso - sd[i]) / (sd[i+1] - sd[i]); break; } }
+    const zTxt = `OMS · peso/longitud: Z ${z >= 0 ? '+' : ''}${z.toFixed(1)}`;
+    if (z > 3)   return { ...ROJO,     texto:'⛔ Obesidad (> +3 DE)', detalle:zTxt };
+    if (z > 2)   return { ...NARANJA,  texto:'⚠️ Sobrepeso (> +2 DE)', detalle:zTxt };
+    if (z > 1)   return { ...AMARILLO, texto:'⚠️ Posible riesgo de sobrepeso (> +1 DE)', detalle:zTxt };
+    if (z >= -2) return { ...VERDE,    texto:'✅ Peso adecuado para la longitud', detalle:zTxt };
+    if (z >= -3) return { ...NARANJA,  texto:'⚠️ Desnutrición aguda moderada (< −2 DE)', detalle:zTxt };
+    return { ...ROJO, texto:'⛔ Desnutrición aguda grave (< −3 DE)', detalle:zTxt };
+  }
+
+  if (meses <= 240) {
+    const tabla = masc ? CDC_BMI_BOYS : CDC_BMI_GIRLS;
+    const fila = interpolar(tabla, Math.min(Math.max(meses, 24), 240)).slice(1);
+    const ps = [3,5,10,25,50,75,85,90,95,97];
+    let p, pTxt;
+    if (imc < fila[0]) { p = 2; pTxt = '< P3'; }
+    else if (imc > fila[fila.length-1]) { p = 98; pTxt = '> P97'; }
+    else {
+      for (let i = 0; i < fila.length-1; i++) if (imc >= fila[i] && imc <= fila[i+1]) {
+        p = ps[i] + (imc - fila[i]) / (fila[i+1] - fila[i]) * (ps[i+1] - ps[i]); break;
+      }
+      pTxt = 'P' + Math.round(p);
+    }
+    const det = `CDC · IMC para la edad: ${pTxt}`;
+    if (p < 5)  return { ...NARANJA,  texto:'⚠️ Bajo peso (< P5)', detalle:det };
+    if (p < 85) return { ...VERDE,    texto:'✅ Peso saludable (P5–P84)', detalle:det };
+    if (p < 95) return { ...AMARILLO, texto:'⚠️ Sobrepeso (P85–P94)', detalle:det };
+    return { ...ROJO, texto:'⛔ Obesidad (≥ P95)', detalle:det };
+  }
+
+  if (imc < 18.5) return { ...NARANJA,  texto:'⚠️ Bajo peso', detalle:'Puntos de corte de adulto' };
+  if (imc < 25)   return { ...VERDE,    texto:'✅ Peso normal', detalle:'Puntos de corte de adulto' };
+  if (imc < 30)   return { ...AMARILLO, texto:'⚠️ Sobrepeso', detalle:'Puntos de corte de adulto' };
+  return { ...ROJO, texto:'⛔ Obesidad', detalle:'Puntos de corte de adulto' };
 }
 
 // Limpia solo los campos clínicos (sin resetear búsqueda de paciente ni ocultar el panel)
@@ -5619,6 +5920,7 @@ function limpiarConsultaCampos() {
   if (interpEl) interpEl.innerHTML = '';
   const exploracionHint = document.getElementById('c-exploracion-hint');
   if (exploracionHint) exploracionHint.style.display = 'none';
+  exploracionPrecargada = '';
   cie10Diagnosticos = [];
   renderDiagnosticos();
   limpiarEstudios();
@@ -6189,7 +6491,9 @@ async function guardarConsultaEdit(id) {
 
 async function eliminarConsulta(id, fecha) {
   const fechaLabel = fecha ? new Date(fecha+'T12:00:00').toLocaleDateString('es-MX',{day:'2-digit',month:'long',year:'numeric'}) : 'esta nota';
-  if (!confirm(`🗑 ¿Eliminar la nota del ${fechaLabel}?\n\nEsta acción no se puede deshacer.`)) return;
+  const motivoNota = (consultasCache[id] && consultasCache[id].motivo) ? `\nMotivo: ${consultasCache[id].motivo}` : '';
+  const resp = prompt(`🗑 Vas a ELIMINAR la nota del ${fechaLabel}.${motivoNota}\n\nEsta acción no se puede deshacer.\n\nPara confirmar, escribe: ELIMINAR`);
+  if ((resp || '').trim().toUpperCase() !== 'ELIMINAR') return;
   try {
     await api('DELETE','consultas',null,`?id=eq.${id}`);
     const card = document.querySelector(`#consulta-body-${id}`)?.closest('[style*="border:1.5px solid var(--border)"]');
@@ -6416,12 +6720,17 @@ function limpiarMCHAT() {
 
 
 // ==================== PESTAÑA VACUNAS ====================
+let vacunasCargadasPara = null;
 async function cargarVacunasTab() {
   if (!pacienteActual) return;
+  const pacienteId = pacienteActual.id;
+  vacunasCargadasPara = null;
   // Limpiar SIEMPRE todos los inputs de vacunas antes de cargar
-  document.querySelectorAll('[id^="vac-"]').forEach(el => { el.value = ''; });
+  document.querySelectorAll('[id^="vac-"]').forEach(el => { if ('value' in el) el.value = ''; });
   try {
-    const res = await api('GET','historia_clinica',null,`?paciente_id=eq.${pacienteActual.id}`);
+    const res = await api('GET','historia_clinica',null,`?paciente_id=eq.${pacienteId}`);
+    if (!pacienteActual || pacienteActual.id !== pacienteId) return; // se cambió de paciente
+    vacunasCargadasPara = pacienteId;
     if (!res.length) return;  // Sin historia — campos ya limpios, correcto
     const h = res[0];
     if (h.apnp_vacunas) {
@@ -6433,11 +6742,18 @@ async function cargarVacunasTab() {
         });
       } catch(e) {}
     }
-  } catch(e) {}
+  } catch(e) {
+    vacunasCargadasPara = null;
+    alert('⚠️ No se pudieron cargar las vacunas de este paciente.\n\nRecarga la página antes de editarlas.\n\nDetalle: ' + e.message);
+  }
 }
 
 async function guardarVacunasTab(btn) {
   if (!pacienteActual) return;
+  if (vacunasCargadasPara !== pacienteActual.id) {
+    alert('⚠️ Las vacunas de este paciente no terminaron de cargar correctamente.\n\nPara no sobrescribir datos, recarga la página y vuelve a intentarlo.');
+    return;
+  }
   const orig = btn.textContent;
   btn.textContent = '⏳ Guardando...';
   btn.disabled = true;
@@ -6454,6 +6770,7 @@ async function guardarVacunasTab(btn) {
   } catch(e) {
     btn.textContent = '❌ Error';
     btn.disabled = false;
+    alert('❌ Las vacunas NO se guardaron.\n\nDetalle: ' + e.message);
   }
 }
 
@@ -6669,6 +6986,9 @@ async function cargarHistoriaClinica(pacienteId) {
     'lact-materna-inicio','lact-materna-fin','hc-notas','hc-ultima-actualizacion',
   ];
   idsCampos.forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+  // Limpiar SIEMPRE las vacunas (antes se quedaban las del paciente anterior y se guardaban en este)
+  document.querySelectorAll('[id^="vac-"]').forEach(el => { if ('value' in el) el.value = ''; });
+  historiaCargadaPara = null;
   // Limpiar radios de lactancia
   document.querySelectorAll('input[name="lactancia"]').forEach(r => r.checked = false);
   // Limpiar campos visibles de lactancia/fórmula
@@ -6685,6 +7005,9 @@ async function cargarHistoriaClinica(pacienteId) {
 
   try {
     const res = await api('GET','historia_clinica',null,`?paciente_id=eq.${pacienteId}`);
+    // Si mientras cargaba se abrió otro paciente, no mostrar estos datos
+    if (!pacienteActual || pacienteActual.id !== pacienteId) return;
+    historiaCargadaPara = pacienteId;
     if (!res.length) return;
     const h = res[0];
     const campos = {
@@ -6769,8 +7092,14 @@ async function cargarHistoriaClinica(pacienteId) {
       const fecha = new Date(h.ultima_actualizacion).toLocaleDateString('es-MX',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
       document.getElementById('hc-ultima-actualizacion').textContent = `Última actualización: ${fecha}`;
     }
-  } catch(e) { console.log('Sin historia clínica previa'); }
+  } catch(e) {
+    historiaCargadaPara = null;
+    const aviso = document.getElementById('hc-ultima-actualizacion');
+    if (aviso) aviso.textContent = '⚠️ No se pudo cargar la historia clínica. Recarga la página antes de editarla.';
+    alert('⚠️ No se pudo cargar la historia clínica de este paciente.\n\nPara no sobrescribir datos, recarga la página antes de editarla.\n\nDetalle: ' + e.message);
+  }
 }
+let historiaCargadaPara = null;
 
 // Helper seguro para leer campos — evita error si el campo no existe
 function getVal(id) {
@@ -6780,6 +7109,10 @@ function getVal(id) {
 
 async function guardarHistoriaClinica(btn) {
   if (!pacienteActual) return;
+  if (historiaCargadaPara !== pacienteActual.id) {
+    alert('⚠️ La historia clínica de este paciente no terminó de cargar correctamente.\n\nPara no sobrescribir datos, recarga la página y vuelve a intentarlo.');
+    return;
+  }
   const data = {
     paciente_id: pacienteActual.id,
     ahf_madre_nombre: document.getElementById('hc-madre-nombre').value,
@@ -6863,23 +7196,24 @@ function confirmarEliminarPaciente() {
 }
 
 async function confirmarEliminarPacienteId(id, nombre) {
-  if (!confirm(`⚠️ ¿Estás segura de que quieres eliminar a "${nombre}"?\n\nEsto eliminará también todas sus consultas, historia clínica y datos asociados. Esta acción no se puede deshacer.`)) return;
+  let numNotas = 0;
+  try { numNotas = (await api('GET','consultas',null,`?paciente_id=eq.${id}&select=id`)).length; } catch(e) {}
+  const resp = prompt(`⚠️ Vas a ELIMINAR a "${nombre}" con TODO su expediente${numNotas ? ` (${numNotas} nota${numNotas !== 1 ? 's' : ''} de consulta)` : ''}: consultas, citas, historia clínica, vacunas, medidas, laboratorios, desarrollo y M-CHAT.\n\nEsta acción NO se puede deshacer. Si es un expediente duplicado, primero hay que pasar sus datos al expediente correcto.\n\nPara confirmar, escribe: ELIMINAR`);
+  if ((resp || '').trim().toUpperCase() !== 'ELIMINAR') return;
   try {
-    // Eliminar datos relacionados primero
-    await api('DELETE','consultas',null,`?paciente_id=eq.${id}`);
-    await api('DELETE','historia_clinica',null,`?paciente_id=eq.${id}`);
-    await api('DELETE','desarrollo_cdc',null,`?paciente_id=eq.${id}`);
-    await api('DELETE','mchat_resultados',null,`?paciente_id=eq.${id}`);
-    await api('DELETE','citas',null,`?paciente_id=eq.${id}`);
-    // Eliminar paciente
+    // Eliminar primero todos los datos relacionados y al final el paciente
+    const tablas = ['consultas','historia_clinica','nota_parto','medidas','vacunas','hitos','laboratorios','desarrollo_cdc','mchat_resultados','citas'];
+    for (const t of tablas) {
+      await api('DELETE', t, null, `?paciente_id=eq.${id}`);
+    }
     await api('DELETE','pacientes',null,`?id=eq.${id}`);
     pacienteActual = null;
     await cargarPacientes();
     await cargarDashboard();
     showView('pacientes');
-    showAlert('pacientes-alert',`✅ Paciente "${nombre}" eliminado correctamente`,'success');
+    showAlert('pacientes-alert',`✅ Paciente "${escHtml(nombre)}" eliminado correctamente`,'success');
   } catch(e) {
-    alert('Error al eliminar: ' + e.message);
+    alert('❌ Error al eliminar: ' + e.message + '\n\nEs posible que se hayan borrado algunos datos y otros no. Revisa el expediente.');
   }
 }
 
@@ -8845,14 +9179,13 @@ async function cargarConsultasPaciente(id) {
             <span id="consulta-icon-${c.id}" style="font-size:12px;color:var(--text-light);">▶</span>
             <div>
               <div style="font-weight:800;font-size:13px;">${fecha}<span style="color:var(--blue-d);font-size:12px;">${horaDisplay}</span></div>
-              <div style="font-size:11px;color:var(--text-light);margin-top:2px;">${c.motivo || 'Sin motivo registrado'}</div>
+              <div style="font-size:11px;color:var(--text-light);margin-top:2px;">${c.motivo ? escHtml(c.motivo) : 'Sin motivo registrado'}</div>
             </div>
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
             ${c.peso ? `<span class="badge badge-blue">⚖ ${c.peso}kg</span>` : ''}
             ${c.talla ? `<span class="badge badge-green">📏 ${c.talla}cm</span>` : ''}
             ${c.temperatura ? `<span class="badge badge-peach">🌡 ${c.temperatura}°C</span>` : ''}
-            <button onclick="event.stopPropagation();eliminarConsulta('${c.id}','${(c.fecha||'').replace(/'/g,'')}')" class="btn btn-danger btn-sm" style="font-size:11px;padding:4px 10px;" title="Eliminar nota">🗑</button>
           </div>
         </div>
 
@@ -8865,6 +9198,7 @@ async function cargarConsultasPaciente(id) {
             <button class="btn btn-ghost btn-sm" onclick="mostrarEdicionConsulta('${c.id}')">✏️ Editar</button>
             <button class="btn btn-ghost btn-sm" onclick="imprimirConsultaHistorial('${c.id}')">🖨 Imprimir nota</button>
             <button class="btn btn-ghost btn-sm" onclick="imprimirRecetaHistorial('${c.id}')">🖨 Imprimir receta</button>
+            <button class="btn btn-ghost btn-sm" style="margin-left:auto;border-color:#E8B0A0;color:#C84A4A;" onclick="eliminarConsulta('${c.id}','${(c.fecha||'').replace(/'/g,'')}')" title="Eliminar nota">🗑 Eliminar nota</button>
           </div>
           ${_formatearVistaConsulta(c)}
         </div>
@@ -8890,7 +9224,7 @@ async function cargarConsultasPaciente(id) {
             <div class="form-group"><div class="form-label">FC (lpm)</div><input class="form-input" id="edit-fc-${c.id}" value="${c.frecuencia_cardiaca||''}" placeholder="100" type="number"></div>
             <div class="form-group"><div class="form-label">FR (rpm)</div><input class="form-input" id="edit-fr-${c.id}" value="${c.frecuencia_respiratoria||''}" placeholder="24" type="number"></div>
             <div class="form-group"><div class="form-label">SpO2 (%)</div><input class="form-input" id="edit-spo2-${c.id}" value="${c.spo2||''}" placeholder="98" type="number"></div>
-            <div class="form-group"><div class="form-label">T/A (mmHg)</div><input class="form-input" id="edit-ta-${c.id}" value="${c.tension_arterial||''}" placeholder="90/60"></div>
+            <div class="form-group"><div class="form-label">T/A (mmHg)</div><input class="form-input" id="edit-ta-${c.id}" value="${escHtml(c.tension_arterial)}" placeholder="90/60"></div>
           </div>
 
           <!-- MEDICIONES -->
@@ -8909,16 +9243,16 @@ async function cargarConsultasPaciente(id) {
           <div class="seccion-label lilac" style="font-size:12px;">📋 Nota clínica</div>
           <div class="form-group" style="margin-bottom:10px;">
             <div class="form-label">Motivo de consulta</div>
-            <input class="form-input" id="edit-motivo-${c.id}" value="${c.motivo||''}">
+            <input class="form-input" id="edit-motivo-${c.id}" value="${escHtml(c.motivo)}">
           </div>
           <div class="form-row" style="margin-bottom:10px;">
             <div class="form-group">
               <div class="form-label">Subjetivo (síntomas)</div>
-              <textarea class="form-input" id="edit-subjetivo-${c.id}" rows="3">${c.subjetivo||''}</textarea>
+              <textarea class="form-input" id="edit-subjetivo-${c.id}" rows="3">${escHtml(c.subjetivo)}</textarea>
             </div>
             <div class="form-group">
               <div class="form-label">Objetivo (exploración física)</div>
-              <textarea class="form-input" id="edit-exploracion-${c.id}" rows="3">${c.exploracion||''}</textarea>
+              <textarea class="form-input" id="edit-exploracion-${c.id}" rows="3">${escHtml(c.exploracion)}</textarea>
             </div>
           </div>
           <!-- ESTUDIOS COMPLEMENTARIOS (edición) -->
@@ -8945,7 +9279,7 @@ async function cargarConsultasPaciente(id) {
                   return diags.map(d => `
                     <div class="cie-tag" id="edit-cie-tag-${c.id}-${d.code}">
                       <span class="cie-code">${d.code}</span>
-                      <span class="cie-name">${d.title}</span>
+                      <span class="cie-name">${escHtml(d.title)}</span>
                       <button class="cie-remove" onclick="eliminarDiagnosticoEdit('${c.id}','${d.code}')">×</button>
                     </div>`).join('');
                 } catch(e) { return ''; }
@@ -8958,27 +9292,27 @@ async function cargarConsultasPaciente(id) {
           </div>
           <div class="form-group" style="margin-bottom:10px;">
             <div class="form-label">Diagnóstico (notas adicionales)</div>
-            <textarea class="form-input" id="edit-diagnostico-${c.id}" rows="2">${c.diagnostico||''}</textarea>
+            <textarea class="form-input" id="edit-diagnostico-${c.id}" rows="2">${escHtml(c.diagnostico)}</textarea>
           </div>
           <div class="form-group" style="margin-bottom:10px;">
             <div class="form-label">Pronóstico</div>
-            <textarea class="form-input" id="edit-pronostico-${c.id}" rows="2">${c.pronostico||''}</textarea>
+            <textarea class="form-input" id="edit-pronostico-${c.id}" rows="2">${escHtml(c.pronostico)}</textarea>
           </div>
           <div class="form-row" style="margin-bottom:10px;">
             <div class="form-group" style="position:relative;">
               <div class="form-label">Tratamiento</div>
               <textarea class="form-input" id="edit-tratamiento-${c.id}" rows="3"
-                oninput="onTratamientoInput(this,'ac-trat-edit-${c.id}')">${c.tratamiento||''}</textarea>
+                oninput="onTratamientoInput(this,'ac-trat-edit-${c.id}')">${escHtml(c.tratamiento)}</textarea>
               <div id="ac-trat-edit-${c.id}" style="display:none;position:absolute;left:0;right:0;background:white;border:1.5px solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow-lg);z-index:50;max-height:220px;overflow-y:auto;"></div>
             </div>
             <div class="form-group">
               <div class="form-label">Plan / indicaciones</div>
-              <textarea class="form-input" id="edit-plan-${c.id}" rows="3">${c.plan||''}</textarea>
+              <textarea class="form-input" id="edit-plan-${c.id}" rows="3">${escHtml(c.plan)}</textarea>
             </div>
           </div>
           <div class="form-group" style="margin-bottom:14px;">
             <div class="form-label">Seguimiento</div>
-            <input class="form-input" id="edit-seguimiento-${c.id}" value="${c.seguimiento||''}">
+            <input class="form-input" id="edit-seguimiento-${c.id}" value="${escHtml(c.seguimiento)}">
           </div>
           <button id="btn-save-${c.id}" class="btn btn-primary btn-sm" onclick="guardarConsultaEdit('${c.id}')">💾 Guardar cambios</button>
           <button class="btn btn-ghost btn-sm" onclick="cancelarEdicionConsulta('${c.id}')">✕ Cancelar</button>
@@ -8995,7 +9329,7 @@ async function cargarConsultasPaciente(id) {
 function _formatearVistaConsulta(c) {
   const imc = c.peso && c.talla ? (parseFloat(c.peso)/Math.pow(parseFloat(c.talla)/100,2)).toFixed(1) : (c.imc || '');
 
-  const chip = (label, valor) => valor ? `<div style="background:white;border:1.5px solid var(--border);border-radius:8px;padding:6px 12px;font-size:12px;"><span style="color:var(--text-light);">${label}:</span> <b>${valor}</b></div>` : '';
+  const chip = (label, valor) => valor ? `<div style="background:white;border:1.5px solid var(--border);border-radius:8px;padding:6px 12px;font-size:12px;"><span style="color:var(--text-light);">${label}:</span> <b>${escHtml(valor)}</b></div>` : '';
   const vitalesChips = [
     chip('Peso', c.peso ? `${c.peso} kg` : ''),
     chip('Talla', c.talla ? `${c.talla} cm` : ''),
@@ -9012,21 +9346,21 @@ function _formatearVistaConsulta(c) {
   const diagsHTML = (() => {
     try {
       const diags = JSON.parse(c.diagnosticos_cie10 || '[]');
-      return diags.map(d => `<div class="cie-tag" style="display:inline-flex;"><span class="cie-code">${d.code}</span><span class="cie-name">${d.title}</span></div>`).join('');
+      return diags.map(d => `<div class="cie-tag" style="display:inline-flex;"><span class="cie-code">${escHtml(d.code)}</span><span class="cie-name">${escHtml(d.title)}</span></div>`).join('');
     } catch(e) { return ''; }
   })();
   const imagenesHTML = (() => {
     try {
       const imgs = JSON.parse(c.estudios_imagenes || '[]');
       if (!imgs.length) return '';
-      return imgs.map(img => `<div style="font-size:12px;margin-bottom:4px;"><strong>${img.tipo||'Imagen'}</strong>${img.descripcion ? ': '+img.descripcion : ''}${img.resultado ? ' — '+img.resultado : ''}</div>`).join('');
+      return imgs.map(img => `<div style="font-size:12px;margin-bottom:4px;"><strong>${escHtml(img.tipo||'Imagen')}</strong>${img.descripcion ? ': '+escHtml(img.descripcion) : ''}${img.resultado ? ' — '+escHtml(img.resultado) : ''}</div>`).join('');
     } catch(e) { return ''; }
   })();
 
   const seccion = (titulo, contenido, colorClass) => contenido ? `
     <div style="margin-bottom:14px;">
       <div class="seccion-label ${colorClass}" style="font-size:11px;margin-bottom:6px;">${titulo}</div>
-      <div style="font-size:13px;line-height:1.6;white-space:pre-wrap;color:var(--text);">${contenido}</div>
+      <div style="font-size:13px;line-height:1.6;white-space:pre-wrap;color:var(--text);">${escHtml(contenido)}</div>
     </div>` : '';
 
   const hayDatos = c.motivo || c.subjetivo || c.exploracion || c.diagnostico || c.pronostico || diagsHTML || c.tratamiento || c.plan || c.seguimiento;
@@ -9039,7 +9373,7 @@ function _formatearVistaConsulta(c) {
     ${seccion('🩸 Laboratorio', c.estudios_lab, 'blue')}
     ${imagenesHTML ? `<div style="margin-bottom:14px;"><div class="seccion-label blue" style="font-size:11px;margin-bottom:6px;">🩻 Imagen</div>${imagenesHTML}</div>` : ''}
     ${seccion('📄 Otros estudios', c.estudios_otros, 'blue')}
-    ${(diagsHTML || c.diagnostico) ? `<div style="margin-bottom:14px;"><div class="seccion-label lilac" style="font-size:11px;margin-bottom:6px;">🩺 Diagnóstico</div>${diagsHTML ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px;">${diagsHTML}</div>` : ''}${c.diagnostico ? `<div style="font-size:13px;white-space:pre-wrap;">${c.diagnostico}</div>` : ''}</div>` : ''}
+    ${(diagsHTML || c.diagnostico) ? `<div style="margin-bottom:14px;"><div class="seccion-label lilac" style="font-size:11px;margin-bottom:6px;">🩺 Diagnóstico</div>${diagsHTML ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px;">${diagsHTML}</div>` : ''}${c.diagnostico ? `<div style="font-size:13px;white-space:pre-wrap;">${escHtml(c.diagnostico)}</div>` : ''}</div>` : ''}
     ${seccion('🔮 Pronóstico', c.pronostico, 'lilac')}
     ${seccion('💊 Tratamiento', c.tratamiento, 'green')}
     ${seccion('📌 Indicaciones y recomendaciones', c.plan, 'green')}
@@ -9158,11 +9492,23 @@ function closeModalOutside(e, id) {
   if (e.target.id === id) closeModal(id);
 }
 
-function showAlert(containerId, msg, type) {
+function showAlert(containerId, msg, type, persistente = false) {
   const el = document.getElementById(containerId);
   if (!el) return;
+  const token = String(Date.now()) + Math.random();
+  el.dataset.alertToken = token;
+  // Los errores y advertencias NO desaparecen solos: se quedan hasta cerrarlos y se desplazan a la vista
+  if (type === 'error' || type === 'warning' || persistente) {
+    el.innerHTML = `<div class="alert alert-${type}" style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
+      <div>${msg}</div>
+      <button type="button" onclick="this.closest('.alert').remove()" title="Cerrar"
+        style="background:none;border:none;font-size:20px;line-height:1;cursor:pointer;color:inherit;padding:0 4px;">×</button>
+    </div>`;
+    try { el.scrollIntoView({ behavior:'smooth', block:'center' }); } catch(e) {}
+    return;
+  }
   el.innerHTML = `<div class="alert alert-${type}">${msg}</div>`;
-  setTimeout(() => { el.innerHTML = ''; }, 4000);
+  setTimeout(() => { if (el.dataset.alertToken === token) el.innerHTML = ''; }, 4000);
 }
 // ==================== AUTENTICACIÓN ====================
 async function sha256(msg) {
@@ -9270,6 +9616,12 @@ if (window.innerWidth <= 768) {
 
 const _origShowView = showView;
 showView = function(name) {
+  // Aviso al salir de "Nueva consulta" con una nota sin guardar
+  const enConsulta = document.getElementById('view-nueva-consulta')?.classList.contains('active');
+  if (enConsulta && name !== 'nueva-consulta' && pacienteConsultaId && formConsultaTieneDatos()) {
+    guardarBorradorConsulta();
+    if (!confirm('⚠️ La nota de consulta todavía NO está guardada.\n\n¿Salir de todos modos?\n(Se conserva un borrador que podrás recuperar)')) return;
+  }
   _origShowView(name);
   setMobileNav(name);
   // Al abrir agenda en móvil, cambiar a vista día
@@ -9433,6 +9785,7 @@ async function ecCrearYVincular() {
     showAlert('ec-crear-alert', 'Nombre y fecha de nacimiento son obligatorios', 'error');
     return;
   }
+  if (!confirmarSiHayDuplicado(nombre)) return;
   try {
     const nuevo = await api('POST', 'pacientes', {
       nombre, fecha_nacimiento: nacimiento, sexo,
@@ -9478,13 +9831,13 @@ async function cargarSolicitudesWeb() {
         return `<div style="background:var(--bg);border-radius:var(--radius-sm);padding:16px;margin-bottom:12px;border:1.5px solid var(--border);">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px;">
             <div>
-              <div style="font-weight:800;font-size:15px;margin-bottom:4px;">👶 ${c.nombre_paciente_web || '—'}</div>
-              <div style="font-size:13px;color:var(--text-light);margin-bottom:3px;">👤 Tutor: ${c.nombre_tutor_web || '—'} &nbsp;|&nbsp; 📞 ${c.telefono_web || '—'}</div>
+              <div style="font-weight:800;font-size:15px;margin-bottom:4px;">👶 ${escHtml(c.nombre_paciente_web || '—')}</div>
+              <div style="font-size:13px;color:var(--text-light);margin-bottom:3px;">👤 Tutor: ${escHtml(c.nombre_tutor_web || '—')} &nbsp;|&nbsp; 📞 ${escHtml(c.telefono_web || '—')}</div>
               <div style="font-size:13px;color:var(--text-light);margin-bottom:3px;">📅 ${fechaStr} a las ${horaStr} h</div>
-              ${c.motivo ? '<div style="font-size:12px;color:var(--text-light);">📋 ' + c.motivo + '</div>' : ''}
+              ${c.motivo ? '<div style="font-size:12px;color:var(--text-light);">📋 ' + escHtml(c.motivo) + '</div>' : ''}
             </div>
             <div style="display:flex;gap:8px;flex-shrink:0;">
-              <button class="btn btn-primary btn-sm" onclick="responderSolicitud('${c.id}','confirmada','','${(c.nombre_paciente_web||'').replace(/'/g,'')}')">✅ Confirmar</button>
+              <button class="btn btn-primary btn-sm" onclick="responderSolicitud('${c.id}','confirmada','','')">✅ Confirmar</button>
               <button class="btn btn-ghost btn-sm" style="border-color:#E07050;color:#E07050;" onclick="responderSolicitud('${c.id}','rechazada','','')">✕ Rechazar</button>
             </div>
           </div>
@@ -9508,9 +9861,9 @@ async function cargarSolicitudesWeb() {
             ? '<span class="badge badge-green">✅ Confirmada</span>'
             : '<span class="badge badge-red" style="background:#F5E0E0;color:#C04040;">✕ Rechazada</span>';
           return `<tr>
-            <td style="font-weight:700">${c.nombre_paciente_web||'—'}</td>
-            <td>${c.nombre_tutor_web||'—'}</td>
-            <td>${c.telefono_web||'—'}</td>
+            <td style="font-weight:700">${escHtml(c.nombre_paciente_web||'—')}</td>
+            <td>${escHtml(c.nombre_tutor_web||'—')}</td>
+            <td>${escHtml(c.telefono_web||'—')}</td>
             <td>${fechaStr} ${horaStr}</td>
             <td>${badge}</td>
           </tr>`;
