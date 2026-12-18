@@ -902,8 +902,8 @@ textarea.form-input { resize:vertical; min-height:70px; }
     <div style="font-size:13px;color:#999;font-weight:600;margin-bottom:32px;">Sistema de gestión pediátrica</div>
     <div id="login-alert" style="margin-bottom:12px;"></div>
     <div style="text-align:left;margin-bottom:16px;">
-      <div style="font-size:12px;font-weight:700;color:#666;margin-bottom:6px;">Usuario</div>
-      <input id="login-user" type="text" placeholder="Tu usuario" autocomplete="username"
+      <div style="font-size:12px;font-weight:700;color:#666;margin-bottom:6px;">Correo</div>
+      <input id="login-user" type="email" placeholder="tucorreo@ejemplo.com" autocomplete="username"
         style="width:100%;box-sizing:border-box;padding:10px 14px;border:1.5px solid #DDD;border-radius:10px;font-size:14px;"
         onkeydown="if(event.key==='Enter')document.getElementById('login-pass').focus()">
     </div>
@@ -3277,12 +3277,78 @@ textarea.form-input { resize:vertical; min-height:70px; }
 const SUPA_URL = 'https://bfukpzfvaqkchhntnyww.supabase.co';
 const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJmdWtwemZ2YXFrY2hobnRueXd3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzcyMjk1NTEsImV4cCI6MjA5MjgwNTU1MX0.G-X6eCN7gIvGWAZRnrZ_2DBRdkXe7i_GSXXto6J9iGw';
 
-const headers = {
-  'Content-Type': 'application/json',
-  'apikey': SUPA_KEY,
-  'Authorization': `Bearer ${SUPA_KEY}`,
-  'Prefer': 'return=representation'
-};
+// La llave "anon" es pública por diseño: sola NO da acceso a datos.
+// El acceso real lo da el token de la sesión (Supabase Auth) + las reglas RLS de la base.
+const AUTH_STORAGE_KEY = 'pediatra_auth';
+const SESION_MAX_HORAS = 12;
+let sesionAuth = null;          // { access_token, refresh_token, expires_at, user_id, email, nombre, rol, login_ts }
+let _refrescoEnCurso = null;
+
+function authHeaders(extra = {}) {
+  return {
+    'apikey': SUPA_KEY,
+    'Authorization': `Bearer ${sesionAuth ? sesionAuth.access_token : SUPA_KEY}`,
+    ...extra
+  };
+}
+
+function guardarSesionAuth() {
+  try { localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(sesionAuth)); } catch(e) {}
+}
+
+function sesionExpirada(motivo) {
+  sesionAuth = null;
+  try { localStorage.removeItem(AUTH_STORAGE_KEY); } catch(e) {}
+  mostrarLogin();
+  if (motivo) showLoginAlert(motivo);
+}
+
+async function refrescarToken() {
+  if (_refrescoEnCurso) return _refrescoEnCurso;
+  _refrescoEnCurso = (async () => {
+    try {
+      if (!sesionAuth || !sesionAuth.refresh_token) throw new Error('sin sesión');
+      const r = await fetch(`${SUPA_URL}/auth/v1/token?grant_type=refresh_token`, {
+        method: 'POST',
+        headers: { 'apikey': SUPA_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: sesionAuth.refresh_token })
+      });
+      if (!r.ok) throw new Error('refresh rechazado');
+      const d = await r.json();
+      sesionAuth.access_token = d.access_token;
+      sesionAuth.refresh_token = d.refresh_token;
+      sesionAuth.expires_at = Date.now() + (d.expires_in || 3600) * 1000;
+      guardarSesionAuth();
+      return true;
+    } catch(e) {
+      return false;
+    } finally {
+      _refrescoEnCurso = null;
+    }
+  })();
+  return _refrescoEnCurso;
+}
+
+// Garantiza un token vigente antes de cada llamada
+async function asegurarToken() {
+  if (!sesionAuth) throw new Error('Sesión no iniciada');
+  if (Date.now() > sesionAuth.expires_at - 60000) {
+    const ok = await refrescarToken();
+    if (!ok) { sesionExpirada('Tu sesión expiró. Vuelve a entrar.'); throw new Error('Sesión expirada'); }
+  }
+}
+
+// fetch autenticado: agrega el token y reintenta una vez si el token fue rechazado
+async function fetchAuth(url, opts = {}) {
+  await asegurarToken();
+  let res = await fetch(url, { ...opts, headers: authHeaders(opts.headers || {}) });
+  if (res.status === 401) {
+    const ok = await refrescarToken();
+    if (!ok) { sesionExpirada('Tu sesión expiró. Vuelve a entrar.'); throw new Error('Sesión expirada'); }
+    res = await fetch(url, { ...opts, headers: authHeaders(opts.headers || {}) });
+  }
+  return res;
+}
 
 // ==================== STATE ====================
 let pacientes = [];
@@ -3292,9 +3358,9 @@ let pacienteConsultaId = null;
 // ==================== API ====================
 async function api(method, table, data = null, params = '') {
   const url = `${SUPA_URL}/rest/v1/${table}${params}`;
-  const opts = { method, headers };
+  const opts = { method, headers: { 'Content-Type': 'application/json', 'Prefer': 'return=representation' } };
   if (data) opts.body = JSON.stringify(data);
-  const res = await fetch(url, opts);
+  const res = await fetchAuth(url, opts);
   if (!res.ok) throw new Error(await res.text());
   const text = await res.text();
   return text ? JSON.parse(text) : [];
@@ -3882,9 +3948,8 @@ async function guardarRecurso() {
     if (file) {
       try {
         const path = `recursos/${Date.now()}_${file.name}`;
-        const res = await fetch(`${SUPA_URL}/storage/v1/object/recursos/${path}`, {
+        const res = await fetchAuth(`${SUPA_URL}/storage/v1/object/recursos/${path}`, {
           method:'POST',
-          headers:{'apikey':SUPA_KEY,'Authorization':`Bearer ${SUPA_KEY}`},
           body: file
         });
         if (res.ok) data.archivo_url = `${SUPA_URL}/storage/v1/object/public/recursos/${path}`;
@@ -7961,12 +8026,8 @@ async function subirTamiz(tipo, input) {
     const formData = new FormData();
     formData.append('', file);
 
-    const res = await fetch(`${SUPA_URL}/storage/v1/object/tamices/${path}`, {
+    const res = await fetchAuth(`${SUPA_URL}/storage/v1/object/tamices/${path}`, {
       method: 'POST',
-      headers: {
-        'apikey': SUPA_KEY,
-        'Authorization': `Bearer ${SUPA_KEY}`,
-      },
       body: formData
     });
 
@@ -8000,17 +8061,20 @@ async function guardarTamicesDirecto() {
 
 function verArchivo(url) {
   // Get signed URL to view file
-  fetch(`${SUPA_URL}/storage/v1/object/sign/tamices/${url.split('/tamices/')[1]}`, {
+  // Se abre la pestaña de inmediato (si no, el navegador la bloquea) y luego se carga la URL firmada
+  const win = window.open('', '_blank');
+  fetchAuth(`${SUPA_URL}/storage/v1/object/sign/tamices/${url.split('/tamices/')[1]}`, {
     method: 'POST',
-    headers: { 'apikey': SUPA_KEY, 'Authorization': `Bearer ${SUPA_KEY}`, 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ expiresIn: 3600 })
   })
   .then(r => r.json())
   .then(data => {
-    if (data.signedURL) window.open(SUPA_URL + data.signedURL, '_blank');
-    else window.open(url, '_blank');
+    const firmada = data.signedURL || data.signedUrl;
+    if (firmada) { if (win) win.location = SUPA_URL + '/storage/v1' + firmada.replace(/^\/storage\/v1/, ''); }
+    else { if (win) win.close(); alert('No se pudo abrir el archivo.'); }
   })
-  .catch(() => window.open(url, '_blank'));
+  .catch(() => { if (win) win.close(); alert('No se pudo abrir el archivo.'); });
 }
 
 // ==================== CRECIMIENTO OMS Z-SCORE ====================
@@ -9511,35 +9575,44 @@ function showAlert(containerId, msg, type, persistente = false) {
   setTimeout(() => { if (el.dataset.alertToken === token) el.innerHTML = ''; }, 4000);
 }
 // ==================== AUTENTICACIÓN ====================
-async function sha256(msg) {
-  const buf = new TextEncoder().encode(msg);
-  const hash = await crypto.subtle.digest('SHA-256', buf);
-  return Array.from(new Uint8Array(hash)).map(b=>b.toString(16).padStart(2,'0')).join('');
-}
-
 async function hacerLogin() {
-  const usuario = document.getElementById('login-user').value.trim();
-  const clave   = document.getElementById('login-pass').value;
-  if (!usuario || !clave) { showLoginAlert('Ingresa usuario y contraseña'); return; }
+  const email = document.getElementById('login-user').value.trim().toLowerCase();
+  const clave = document.getElementById('login-pass').value;
+  if (!email || !clave) { showLoginAlert('Ingresa tu correo y contraseña'); return; }
   document.getElementById('login-btn').style.opacity='0.5';
   document.getElementById('login-loading').style.display='block';
   document.getElementById('login-alert').innerHTML='';
   try {
-    const SUPA_URL2='https://bfukpzfvaqkchhntnyww.supabase.co';
-    const SUPA_KEY2='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJmdWtwemZ2YXFrY2hobnRueXd3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzcyMjk1NTEsImV4cCI6MjA5MjgwNTU1MX0.G-X6eCN7gIvGWAZRnrZ_2DBRdkXe7i_GSXXto6J9iGw';
-    const h = {'apikey':SUPA_KEY2,'Authorization':'Bearer '+SUPA_KEY2};
-    const r1 = await fetch(`${SUPA_URL2}/rest/v1/usuarios?usuario=eq.${encodeURIComponent(usuario)}&activo=eq.true&select=id,usuario,nombre`, {headers:h});
-    const d1 = await r1.json();
-    if (!d1.length) { loginError('Usuario o contraseña incorrectos'); return; }
-    const u = d1[0];
-    const hashIngresado = await sha256(clave);
-    const r2 = await fetch(`${SUPA_URL2}/rest/v1/usuarios?id=eq.${u.id}&contrasena_hash=eq.${encodeURIComponent(hashIngresado)}&select=id`, {headers:h});
-    const d2 = await r2.json();
-    if (!d2.length) { loginError('Usuario o contraseña incorrectos'); return; }
-    const sesion = {id:u.id, usuario:u.usuario, nombre:u.nombre, ts:Date.now()};
-    localStorage.setItem('pediatra_sesion', JSON.stringify(sesion));
-    iniciarApp(sesion);
-  } catch(e) { loginError('Error: '+e.message); }
+    const r = await fetch(`${SUPA_URL}/auth/v1/token?grant_type=password`, {
+      method: 'POST',
+      headers: { 'apikey': SUPA_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password: clave })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      if (r.status === 429) { loginError('Demasiados intentos. Espera unos minutos e intenta de nuevo.'); return; }
+      loginError('Correo o contraseña incorrectos'); return;
+    }
+    sesionAuth = {
+      access_token: d.access_token,
+      refresh_token: d.refresh_token,
+      expires_at: Date.now() + (d.expires_in || 3600) * 1000,
+      user_id: d.user && d.user.id,
+      email: d.user && d.user.email,
+      nombre: '', rol: '',
+      login_ts: Date.now()
+    };
+    // Perfil (nombre y rol)
+    try {
+      const perfil = await api('GET', 'perfiles', null, `?id=eq.${sesionAuth.user_id}&select=nombre,rol`);
+      if (perfil.length) { sesionAuth.nombre = perfil[0].nombre || ''; sesionAuth.rol = perfil[0].rol || ''; }
+    } catch(e) {}
+    guardarSesionAuth();
+    document.getElementById('login-pass').value = '';
+    document.getElementById('login-btn').style.opacity='1';
+    document.getElementById('login-loading').style.display='none';
+    iniciarApp(sesionAuth);
+  } catch(e) { loginError('No hay conexión. Revisa tu internet e intenta de nuevo.'); }
 }
 
 function loginError(msg) {
@@ -9553,20 +9626,36 @@ function showLoginAlert(msg) {
     `<div style="background:#FFE8E8;color:#C04040;padding:10px 14px;border-radius:10px;font-size:13px;font-weight:700;">${msg}</div>`;
 }
 
-function cerrarSesion() {
+async function cerrarSesion() {
   if (!confirm('¿Cerrar sesión?')) return;
-  localStorage.removeItem('pediatra_sesion');
+  try {
+    if (sesionAuth) {
+      await fetch(`${SUPA_URL}/auth/v1/logout`, { method: 'POST', headers: authHeaders() });
+    }
+  } catch(e) {}
+  sesionAuth = null;
+  try { localStorage.removeItem(AUTH_STORAGE_KEY); localStorage.removeItem('pediatra_sesion'); } catch(e) {}
   location.reload();
 }
 
-function verificarSesion() {
-  const datos = localStorage.getItem('pediatra_sesion');
-  if (!datos) { mostrarLogin(); return; }
-  try {
-    const s = JSON.parse(datos);
-    if ((Date.now()-s.ts)/3600000 > 12) { localStorage.removeItem('pediatra_sesion'); mostrarLogin(); return; }
-    iniciarApp(s);
-  } catch(e) { mostrarLogin(); }
+async function verificarSesion() {
+  // Limpia la sesión del sistema anterior (ya no sirve)
+  try { localStorage.removeItem('pediatra_sesion'); } catch(e) {}
+  let s = null;
+  try { s = JSON.parse(localStorage.getItem(AUTH_STORAGE_KEY) || 'null'); } catch(e) {}
+  if (!s || !s.refresh_token) { mostrarLogin(); return; }
+  if ((Date.now() - (s.login_ts || 0)) / 3600000 > SESION_MAX_HORAS) {
+    sesionAuth = s;
+    try { await fetch(`${SUPA_URL}/auth/v1/logout`, { method:'POST', headers: authHeaders() }); } catch(e) {}
+    sesionExpirada('Por seguridad, vuelve a entrar (la sesión dura ' + SESION_MAX_HORAS + ' horas).');
+    return;
+  }
+  sesionAuth = s;
+  if (Date.now() > s.expires_at - 60000) {
+    const ok = await refrescarToken();
+    if (!ok) { sesionExpirada('Tu sesión expiró. Vuelve a entrar.'); return; }
+  }
+  iniciarApp(sesionAuth);
 }
 
 function mostrarLogin() {
@@ -9577,10 +9666,13 @@ function mostrarLogin() {
   setTimeout(()=>document.getElementById('login-user').focus(),100);
 }
 
+let _appArrancada = false;
 function iniciarApp(sesion) {
   document.getElementById('login-screen').style.display='none';
   const el=document.getElementById('sidebar-username');
   if(el&&sesion.nombre) el.textContent=sesion.nombre;
+  if (_appArrancada) return;   // tras re-login por sesión expirada no se recarga todo
+  _appArrancada = true;
   arrancarSistema();
 }
 
@@ -9633,68 +9725,58 @@ showView = function(name) {
 // ==================== PIN FINANZAS ====================
 let finanzasDesbloqueadas = false;
 
+async function rpc(nombre, args = {}) {
+  const res = await fetchAuth(`${SUPA_URL}/rest/v1/rpc/${nombre}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(args)
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
 async function verificarAccesoFinanzas() {
   // Ya desbloqueado en esta sesión
   if (finanzasDesbloqueadas) { iniciarFinanzas(); return; }
-
-  // Obtener sesión actual
-  const datos = localStorage.getItem('pediatra_sesion');
-  if (!datos) { showView('dashboard'); return; }
-  const sesion = JSON.parse(datos);
+  if (!sesionAuth) { showView('dashboard'); return; }
 
   try {
-    // Verificar si el usuario tiene pin_finanzas en Supabase
-    const r = await fetch(
-      `${SUPA_URL}/rest/v1/usuarios?id=eq.${sesion.id}&select=pin_finanzas`,
-      { headers: { 'apikey': SUPA_KEY, 'Authorization': `Bearer ${SUPA_KEY}` } }
-    );
-    const data = await r.json();
-    const pin = data[0]?.pin_finanzas;
-
-    if (!pin) {
+    const tienePin = await rpc('finanzas_tiene_pin');
+    if (!tienePin) {
       // Usuario sin PIN = sin acceso (asistente)
       document.getElementById('view-finanzas').classList.remove('active');
       showView('dashboard');
       showAlert('dash-alert', '🔒 No tienes acceso a Finanzas', 'error');
       return;
     }
-
-    // Tiene PIN → mostrar modal
     document.getElementById('pin-input').value = '';
     document.getElementById('pin-alert').innerHTML = '';
     openModal('modal-pin-finanzas');
     setTimeout(() => document.getElementById('pin-input').focus(), 200);
   } catch(e) {
-    openModal('modal-pin-finanzas');
+    document.getElementById('view-finanzas').classList.remove('active');
+    showView('dashboard');
+    showAlert('dash-alert', '⚠️ No se pudo verificar el acceso a Finanzas. Revisa tu conexión.', 'error');
   }
 }
 
 async function verificarPin() {
   const pinIngresado = document.getElementById('pin-input').value.trim();
-  if (!pinIngresado) {
-    showAlert('pin-alert', 'Ingresa tu PIN', 'error'); return;
-  }
-
-  const datos = localStorage.getItem('pediatra_sesion');
-  if (!datos) return;
-  const sesion = JSON.parse(datos);
+  if (!pinIngresado) { showAlert('pin-alert', 'Ingresa tu PIN', 'error'); return; }
 
   try {
-    const hashPin = await sha256(pinIngresado);
-    const r = await fetch(
-      `${SUPA_URL}/rest/v1/usuarios?id=eq.${sesion.id}&pin_finanzas=eq.${encodeURIComponent(hashPin)}&select=id`,
-      { headers: { 'apikey': SUPA_KEY, 'Authorization': `Bearer ${SUPA_KEY}` } }
-    );
-    const data = await r.json();
-
-    if (!data.length) {
+    const r = await rpc('verificar_pin_finanzas', { pin: pinIngresado });
+    if (r === 'bloqueado') {
+      showAlert('pin-alert', '🔒 Demasiados intentos. Espera 15 minutos.', 'error');
+      document.getElementById('pin-input').value = '';
+      return;
+    }
+    if (r !== 'ok') {
       showAlert('pin-alert', '❌ PIN incorrecto', 'error');
       document.getElementById('pin-input').value = '';
       document.getElementById('pin-input').focus();
       return;
     }
-
-    // PIN correcto
     finanzasDesbloqueadas = true;
     closeModal('modal-pin-finanzas');
     iniciarFinanzas();
