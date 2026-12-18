@@ -1034,6 +1034,7 @@ textarea.form-input { resize:vertical; min-height:70px; }
         </div>
         <button class="btn btn-ghost btn-sm" id="btn-sort-az" onclick="sortPacientes('az')" style="font-weight:700;">A → Z</button>
         <button class="btn btn-ghost btn-sm" id="btn-sort-za" onclick="sortPacientes('za')" style="font-weight:700;">Z → A</button>
+        <button class="btn btn-ghost btn-sm" id="btn-ver-archivados" onclick="toggleArchivados()" style="font-weight:700;">📦 Archivados</button>
         <button class="btn btn-primary" onclick="openModal('modal-nuevo-paciente')">+ Nuevo paciente</button>
       </div>
     </div>
@@ -1058,7 +1059,7 @@ textarea.form-input { resize:vertical; min-height:70px; }
         </div>
       </div>
       <div style="display:flex;gap:8px;">
-        <button class="btn btn-danger btn-sm" onclick="confirmarEliminarPaciente()">🗑 Eliminar</button>
+        <button class="btn btn-ghost btn-sm" id="btn-archivar-paciente" onclick="archivarORestaurarActual()">📦 Archivar</button>
         <button class="btn btn-ghost btn-sm" id="btn-whatsapp-mama">💬 WhatsApp mamá</button>
         <button class="btn btn-ghost btn-sm" onclick="openNotaNacimiento()" style="border-color:var(--lilac);color:var(--lilac-d);">🏥 Nota de Nacimiento</button>
         <button class="btn btn-primary btn-sm" onclick="openNuevaConsultaParaPaciente()">+ Nueva consulta</button>
@@ -3351,8 +3352,15 @@ async function fetchAuth(url, opts = {}) {
 }
 
 // ==================== STATE ====================
-let pacientes = [];
+let pacientes = [];              // pacientes ACTIVOS (los que aparecen en listas y búsquedas)
+let pacientesArchivados = [];     // archivados: no aparecen en listas, pero su expediente se conserva
+let verArchivados = false;
 let pacienteActual = null;
+
+// Busca un paciente por id entre activos y archivados (para mostrar nombres de citas, notas, etc.)
+function buscarPaciente(id) {
+  return pacientes.find(x => x.id === id) || pacientesArchivados.find(x => x.id === id);
+}
 let pacienteConsultaId = null;
 
 // ==================== API ====================
@@ -3416,11 +3424,11 @@ async function cargarTodo() {
 // ==================== PACIENTES ====================
 async function cargarPacientes() {
   try {
-    pacientes = await apiTodos('pacientes', '?order=created_at.desc,id.asc');
-    // Ordenar A-Z por defecto al cargar
-    const listaSorted = pacientes.slice().sort((a,b) => a.nombre.localeCompare(b.nombre,'es',{sensitivity:'base'}));
-    renderPacientesTabla(listaSorted);
-    document.getElementById('pacientes-count').textContent = `${pacientes.length} paciente${pacientes.length !== 1 ? 's' : ''} registrado${pacientes.length !== 1 ? 's' : ''}`;
+    const todos = await apiTodos('pacientes', '?order=created_at.desc,id.asc');
+    pacientes = todos.filter(p => !p.archivado);
+    pacientesArchivados = todos.filter(p => p.archivado);
+    filtrarPacientes();
+    actualizarConteoPacientes();
     if(document.getElementById('stat-pacientes')) document.getElementById('stat-pacientes').textContent = pacientes.length;
     poblarSelectPacientes();
   } catch(e) {
@@ -3463,6 +3471,11 @@ function avatarColor(nombre) {
 }
 
 function renderPacientesTabla(lista) {
+  if (!lista.length && verArchivados) {
+    document.getElementById('pacientes-table-wrap').innerHTML = `
+      <div class="empty-state"><div class="empty-icon">📦</div><p>No hay pacientes archivados</p></div>`;
+    return;
+  }
   if (!lista.length) {
     document.getElementById('pacientes-table-wrap').innerHTML = `
       <div class="empty-state">
@@ -3492,7 +3505,9 @@ function renderPacientesTabla(lista) {
           <td>${p.sexo ? `<span class="badge ${p.sexo==='Masculino'?'badge-blue':'badge-lilac'}">${p.sexo}</span>` : '—'}</td>
           <td>${p.alergias ? `<span class="badge badge-red">⚠ ${p.alergias}</span>` : '<span style="color:var(--text-light);font-size:12px;">Ninguna</span>'}</td>
           <td><button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();verPaciente('${p.id}')">Ver →</button>
-              <button class="btn btn-danger btn-sm" style="margin-left:4px;" onclick="event.stopPropagation();confirmarEliminarPacienteId('${p.id}','${p.nombre}')">🗑</button></td>
+              ${p.archivado
+                ? `<button class="btn btn-ghost btn-sm" style="margin-left:4px;" title="Restaurar" onclick="event.stopPropagation();restaurarPaciente('${p.id}')">♻️ Restaurar</button>`
+                : `<button class="btn btn-ghost btn-sm" style="margin-left:4px;" title="Archivar" onclick="event.stopPropagation();archivarPaciente('${p.id}')">📦</button>`}</td>
         </tr>`).join('')}
       </tbody>
     </table>`;
@@ -3512,9 +3527,28 @@ function sortPacientes(dir) {
   filtrarPacientes();
 }
 
+function actualizarConteoPacientes() {
+  const n = pacientes.length, a = pacientesArchivados.length;
+  const txt = verArchivados
+    ? `📦 ${a} paciente${a !== 1 ? 's' : ''} archivado${a !== 1 ? 's' : ''} · su expediente se conserva`
+    : `${n} paciente${n !== 1 ? 's' : ''} registrado${n !== 1 ? 's' : ''}${a ? ` · ${a} archivado${a !== 1 ? 's' : ''}` : ''}`;
+  document.getElementById('pacientes-count').textContent = txt;
+  const btn = document.getElementById('btn-ver-archivados');
+  if (btn) {
+    btn.textContent = verArchivados ? '← Pacientes activos' : `📦 Archivados${a ? ' (' + a + ')' : ''}`;
+    btn.className = `btn btn-sm ${verArchivados ? 'btn-primary' : 'btn-ghost'}`;
+  }
+}
+
+function toggleArchivados() {
+  verArchivados = !verArchivados;
+  actualizarConteoPacientes();
+  filtrarPacientes();
+}
+
 function filtrarPacientes() {
   const q = document.getElementById('search-pacientes').value.toLowerCase();
-  let lista = pacientes.filter(p => p.nombre.toLowerCase().includes(q));
+  let lista = (verArchivados ? pacientesArchivados : pacientes).filter(p => p.nombre.toLowerCase().includes(q));
   lista = lista.slice().sort((a, b) => {
     const cmp = a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' });
     return pacientesSortDir === 'az' ? cmp : -cmp;
@@ -4124,7 +4158,7 @@ function confirmarSiHayDuplicado(nombre) {
   const norm = normalizarNombre(nombre);
   if (!norm) return true;
   const palabras = norm.split(' ');
-  const parecidos = pacientes.filter(p => {
+  const parecidos = pacientes.concat(pacientesArchivados).filter(p => {
     const pn = normalizarNombre(p.nombre);
     if (pn === norm) return true;
     // Mismo nombre de pila y mismos apellidos aunque falte o sobre un segundo nombre
@@ -4135,7 +4169,7 @@ function confirmarSiHayDuplicado(nombre) {
   });
   if (!parecidos.length) return true;
   const lista = parecidos.slice(0, 5).map(p =>
-    `• ${p.nombre}${p.fecha_nacimiento ? ' (nac. ' + new Date(p.fecha_nacimiento + 'T12:00:00').toLocaleDateString('es-MX') + ')' : ''}`
+    `• ${p.nombre}${p.fecha_nacimiento ? ' (nac. ' + new Date(p.fecha_nacimiento + 'T12:00:00').toLocaleDateString('es-MX') + ')' : ''}${p.archivado ? ' — 📦 ARCHIVADO (puedes restaurarlo)' : ''}`
   ).join('\n');
   return confirm(`⚠️ Ya existe un paciente con un nombre igual o muy parecido:\n\n${lista}\n\nSi es el mismo niño, cancela y búscalo en la lista para no crear un expediente duplicado.\n\n¿Registrar de todos modos como paciente NUEVO?`);
 }
@@ -4197,7 +4231,7 @@ async function cargarCitas() {
       document.getElementById('dashboard-citas').innerHTML = `<div class="empty-state"><div class="empty-icon">📅</div><p>No hay citas para hoy</p><button class="btn btn-primary" style="margin-top:14px;" onclick="openModal('modal-nueva-cita')">+ Agregar cita</button></div>`;
     } else {
       const citasRich = citas.map(c => {
-        const p = pacientes.find(p => p.id === c.paciente_id);
+        const p = buscarPaciente(c.paciente_id);
         return { ...c, paciente_nombre: p ? p.nombre : 'Paciente desconocido' };
       });
       document.getElementById('dashboard-citas').innerHTML = `
@@ -4397,7 +4431,7 @@ function renderEventosAbsoluto(citas, fechaStr) {
     const top = HEADER_H + (horas-START_H)*SLOT_H*2;
     const durMin = c.duracion || DURACION_DEFAULT_TIPO[c.tipo] || 40;
     const height = Math.max(25,(durMin/30)*SLOT_H);
-    const p = pacientes.find(p=>p.id===c.paciente_id);
+    const p = buscarPaciente(c.paciente_id);
     const nombre = escHtml(p ? p.nombre : (c.nombre_paciente_web || 'Cita sin paciente'));
     const tipo = c.tipo||'privado';
     const dotClass = `status-${c.estado||'pendiente'}-dot`;
@@ -4498,7 +4532,7 @@ function editarCita(id) {
   const c = calCitas.find(x => x.id === id);
   if (!c) return;
   citaEditandoId = id;
-  const p = pacientes.find(x => x.id === c.paciente_id);
+  const p = buscarPaciente(c.paciente_id);
   document.getElementById('ec-paciente-nombre').textContent = p ? p.nombre : 'Paciente';
   const hdr = document.getElementById('ec-paciente-nombre-header');
   if (hdr) hdr.textContent = p ? p.nombre : '';
@@ -4642,12 +4676,15 @@ function limpiarFormPaciente() {
 
 // ==================== VER PACIENTE ====================
 async function verPaciente(id) {
-  const p = pacientes.find(x => x.id === id);
+  const p = buscarPaciente(id);
   if (!p) return;
   pacienteActual = p;
 
   document.getElementById('detalle-nombre').textContent = p.nombre;
-  document.getElementById('detalle-meta').textContent = `${p.fecha_nacimiento ? calcEdad(p.fecha_nacimiento) : '—'} • ${p.sexo || ''} • Exp. registrado`;
+  document.getElementById('detalle-meta').textContent = `${p.fecha_nacimiento ? calcEdad(p.fecha_nacimiento) : '—'} • ${p.sexo || ''} • ` +
+    (p.archivado ? `📦 ARCHIVADO${p.archivado_en ? ' el ' + new Date(p.archivado_en).toLocaleDateString('es-MX',{day:'2-digit',month:'short',year:'numeric'}) : ''}` : 'Exp. registrado');
+  const btnArch = document.getElementById('btn-archivar-paciente');
+  if (btnArch) btnArch.textContent = p.archivado ? '♻️ Restaurar' : '📦 Archivar';
 
   // WhatsApp
   if (p.telefono_mama) {
@@ -5030,7 +5067,7 @@ async function cargarFinanzas() {
       tablaEl.innerHTML = `<table class="data-table">
         <thead><tr><th>Fecha</th><th>Paciente</th><th>Tipo</th><th>Método</th><th>Monto</th><th>Factura</th></tr></thead>
         <tbody>${cobradas.map(c=>{
-          const p=pacientes.find(x=>x.id===c.paciente_id);
+          const p=buscarPaciente(c.paciente_id);
           const dt=new Date(c.fecha_hora);
           const esCortesia=c.metodo_pago==='cortesia';
           return `<tr>
@@ -5109,7 +5146,7 @@ async function cargarMunicipio() {
         ${conCheckbox?`<th style="width:36px;"><input type="checkbox" onchange="toggleSelTodosMun(this,'${tab}')"></th>`:''}
         <th>Fecha</th><th>Paciente</th><th>Folio</th><th>Cambiar estado</th></tr></thead>
       <tbody>${lista.map(c=>{
-        const p=pacientes.find(x=>x.id===c.paciente_id);
+        const p=buscarPaciente(c.paciente_id);
         const ep=c.estado_pago_municipio||'pendiente';
         const fecha=new Date((c.fecha_hora||'').replace(' ','T')).toLocaleDateString('es-MX',{day:'2-digit',month:'short',year:'numeric'});
         return `<tr data-fecha="${fecha}" data-paciente="${(p?p.nombre:'—').replace(/"/g,'&quot;')}" data-folio="${c.folio_municipio||'—'}">
@@ -5226,7 +5263,7 @@ function confirmarCitaWhatsapp(modo) {
     duracion = document.getElementById('ec-duracion').value || c.duracion;
     tipo = document.getElementById('ec-tipo').value || c.tipo;
   }
-  const p = pacientes.find(x => x.id === pacienteId);
+  const p = buscarPaciente(pacienteId);
   if (!p) { alert('Selecciona un paciente primero'); return; }
   const tel = (p.telefono_mama || p.telefono_papa || '').replace(/\D/g,'');
   if (!tel) { alert('El paciente no tiene teléfono registrado'); return; }
@@ -5307,7 +5344,7 @@ function onPacienteCitaChange() {
   const id = document.getElementById('nc-paciente').value;
   const btn = document.getElementById('btn-wa-nueva');
   if (!btn) return;
-  const p = pacientes.find(x => x.id === id);
+  const p = buscarPaciente(id);
   btn.style.display = (p && (p.telefono_mama || p.telefono_papa)) ? '' : 'none';
 }
 
@@ -5376,7 +5413,7 @@ function filtrarPacientesConsulta() {
   // Si se modifica el buscador después de elegir paciente, se quita la selección
   // para que la nota NO se guarde en el paciente anterior por error
   if (pacienteConsultaId) {
-    const sel = pacientes.find(x => x.id === pacienteConsultaId);
+    const sel = buscarPaciente(pacienteConsultaId);
     if (!sel || input.value.trim() !== sel.nombre) {
       pacienteConsultaId = null;
       const tit = document.getElementById('consulta-paciente-nombre');
@@ -5404,7 +5441,7 @@ function filtrarPacientesConsulta() {
 }
 
 async function seleccionarPacienteConsulta(id) {
-  const p = pacientes.find(x => x.id === id);
+  const p = buscarPaciente(id);
   if (!p) return;
 
   const anterior = pacienteConsultaId;
@@ -5484,7 +5521,7 @@ function formConsultaTieneDatos() {
 function guardarBorradorConsulta() {
   try {
     if (!pacienteConsultaId || !formConsultaTieneDatos()) return;
-    const p = pacientes.find(x => x.id === pacienteConsultaId);
+    const p = buscarPaciente(pacienteConsultaId);
     const campos = {};
     CAMPOS_CONSULTA.forEach(id => { const el = document.getElementById(id); if (el) campos[id] = el.value; });
     localStorage.setItem(BORRADOR_KEY, JSON.stringify({
@@ -5524,7 +5561,7 @@ function restaurarBorradorConsulta(b) {
 function abrirBorradorConsulta() {
   const b = leerBorradorConsulta();
   if (!b) return;
-  if (!pacientes.find(x => x.id === b.pacienteId)) { alert('El paciente de este borrador ya no existe en el sistema.'); return; }
+  if (!buscarPaciente(b.pacienteId)) { alert('El paciente de este borrador ya no existe en el sistema.'); return; }
   showView('nueva-consulta');
   seleccionarPacienteConsulta(b.pacienteId);
 }
@@ -5613,7 +5650,7 @@ async function guardarConsulta() {
   const motivo = document.getElementById('c-motivo').value.trim();
   if (!motivo) { showAlert('consulta-alert','Por favor escribe el motivo de consulta','error'); document.getElementById('c-motivo').focus(); return; }
 
-  const pac = pacientes.find(x => x.id === pacienteConsultaId);
+  const pac = buscarPaciente(pacienteConsultaId);
   const nombrePac = pac ? pac.nombre : 'el paciente seleccionado';
   const fechaSeleccionada = document.getElementById('c-fecha').value || fechaLocal();
   const horaSeleccionada = document.getElementById('c-hora').value || new Date().toTimeString().slice(0,5);
@@ -5721,7 +5758,7 @@ function _consultorioEncabezadoHTML() {
 }
 
 function _datosPacienteActualConsulta() {
-  const p = pacientes.find(x => x.id === pacienteConsultaId);
+  const p = buscarPaciente(pacienteConsultaId);
   return {
     nombre: p ? p.nombre : (document.getElementById('search-consulta-paciente')?.value || ''),
     edad: p && p.fecha_nacimiento ? calcEdad(p.fecha_nacimiento) : '',
@@ -5893,7 +5930,7 @@ function calcularIMC() {
   }
   const imc = peso / Math.pow(talla/100, 2);
   imcEl.textContent = imc.toFixed(1);
-  const p = pacientes.find(x => x.id === pacienteConsultaId);
+  const p = buscarPaciente(pacienteConsultaId);
   const fechaRef = document.getElementById('c-fecha')?.value || fechaLocal();
   const ev = evaluarEstadoNutricional(peso, talla, p?.fecha_nacimiento, p?.sexo, fechaRef);
   imcEl.style.color = ev.color;
@@ -7290,31 +7327,49 @@ async function guardarHistoriaClinica(btn) {
   }
 }
 
-// ==================== ELIMINAR PACIENTE ====================
-function confirmarEliminarPaciente() {
+// ==================== ARCHIVAR PACIENTE ====================
+// NOM-004: el expediente se conserva mínimo 5 años desde el último acto médico,
+// por eso los pacientes no se borran: se archivan (salen de listas y búsquedas) y se pueden restaurar.
+function archivarORestaurarActual() {
   if (!pacienteActual) return;
-  confirmarEliminarPacienteId(pacienteActual.id, pacienteActual.nombre);
+  if (pacienteActual.archivado) restaurarPaciente(pacienteActual.id);
+  else archivarPaciente(pacienteActual.id);
 }
 
-async function confirmarEliminarPacienteId(id, nombre) {
-  let numNotas = 0;
-  try { numNotas = (await api('GET','consultas',null,`?paciente_id=eq.${id}&select=id`)).length; } catch(e) {}
-  const resp = prompt(`⚠️ Vas a ELIMINAR a "${nombre}" con TODO su expediente${numNotas ? ` (${numNotas} nota${numNotas !== 1 ? 's' : ''} de consulta)` : ''}: consultas, citas, historia clínica, vacunas, medidas, laboratorios, desarrollo y M-CHAT.\n\nEsta acción NO se puede deshacer. Si es un expediente duplicado, primero hay que pasar sus datos al expediente correcto.\n\nPara confirmar, escribe: ELIMINAR`);
-  if ((resp || '').trim().toUpperCase() !== 'ELIMINAR') return;
+async function archivarPaciente(id) {
+  const p = buscarPaciente(id);
+  if (!p) return;
+  const motivo = prompt(`📦 Archivar a "${p.nombre}"\n\nDejará de aparecer en la lista y en las búsquedas, pero su expediente completo se conserva y lo puedes restaurar cuando quieras (botón "📦 Archivados").\n\nMotivo (opcional), por ejemplo "expediente duplicado" o "ya no es paciente":`, '');
+  if (motivo === null) return;   // canceló
   try {
-    // Eliminar primero todos los datos relacionados y al final el paciente
-    const tablas = ['consultas','historia_clinica','nota_parto','medidas','vacunas','hitos','laboratorios','desarrollo_cdc','mchat_resultados','citas'];
-    for (const t of tablas) {
-      await api('DELETE', t, null, `?paciente_id=eq.${id}`);
-    }
-    await api('DELETE','pacientes',null,`?id=eq.${id}`);
+    await api('PATCH','pacientes',{ archivado: true, archivado_en: new Date().toISOString(), motivo_archivo: motivo.trim() || null }, `?id=eq.${id}`);
     pacienteActual = null;
     await cargarPacientes();
     await cargarDashboard();
     showView('pacientes');
-    showAlert('pacientes-alert',`✅ Paciente "${escHtml(nombre)}" eliminado correctamente`,'success');
+    showAlert('pacientes-alert', `📦 "${escHtml(p.nombre)}" se archivó. Su expediente se conserva en "Archivados".`, 'success');
   } catch(e) {
-    alert('❌ Error al eliminar: ' + e.message + '\n\nEs posible que se hayan borrado algunos datos y otros no. Revisa el expediente.');
+    alert('❌ No se pudo archivar: ' + e.message);
+  }
+}
+
+async function restaurarPaciente(id) {
+  const p = buscarPaciente(id);
+  if (!p) return;
+  if (!confirm(`♻️ ¿Restaurar a "${p.nombre}"?\n\nVolverá a aparecer en la lista de pacientes.`)) return;
+  try {
+    await api('PATCH','pacientes',{ archivado: false, archivado_en: null, motivo_archivo: null }, `?id=eq.${id}`);
+    await cargarPacientes();
+    await cargarDashboard();
+    const restaurado = buscarPaciente(id);
+    if (pacienteActual && pacienteActual.id === id && restaurado) {
+      verPaciente(id);
+      showAlert('exp-alert', `♻️ "${escHtml(p.nombre)}" se restauró.`, 'success');
+    } else {
+      showAlert('pacientes-alert', `♻️ "${escHtml(p.nombre)}" se restauró.`, 'success');
+    }
+  } catch(e) {
+    alert('❌ No se pudo restaurar: ' + e.message);
   }
 }
 
@@ -7421,6 +7476,8 @@ async function guardarEdicionPaciente() {
     pacienteActual = { ...pacienteActual, ...data };
     const idx = pacientes.findIndex(p => p.id === pacienteActual.id);
     if (idx !== -1) pacientes[idx] = pacienteActual;
+    const idxA = pacientesArchivados.findIndex(p => p.id === pacienteActual.id);
+    if (idxA !== -1) pacientesArchivados[idxA] = pacienteActual;
 
     // Update header
     document.getElementById('detalle-nombre').textContent = nombre;
@@ -9883,7 +9940,7 @@ async function ecVincularPaciente(pacienteId) {
       estado_web: 'confirmada',
       estado: 'confirmada'
     }, `?id=eq.${citaEditandoId}`);
-    const p = pacientes.find(x => x.id === pacienteId);
+    const p = buscarPaciente(pacienteId);
     document.getElementById('ec-paciente-nombre').textContent = p ? p.nombre : 'Paciente vinculado';
     document.getElementById('ec-web-panel').style.display = 'none';
     showAlert('citas-alert', '✅ Paciente vinculado y cita confirmada', 'success');
