@@ -6343,7 +6343,9 @@ const AREA_COLORS = {
 };
 
 let devEdadActual = 2;
-let devDatos = {}; // { pacienteId: { '2_Social_0': true, ... } }
+let devDatos = {}; // { '2_Social_0': true, ... } del paciente cargado
+let devCargadoPara = null;   // id del paciente cuyos hitos se cargaron bien
+let devIdsGuardados = [];    // ids de los renglones que hay en la base para ese paciente
 
 async function iniciarDesarrollo() {
   // Render age selector
@@ -6354,12 +6356,22 @@ async function iniciarDesarrollo() {
     </button>`
   ).join('');
 
-  // Load saved data
+  // Cargar hitos guardados
+  const pacienteId = pacienteActual.id;
+  devCargadoPara = null;
+  devDatos = {};
+  devIdsGuardados = [];
+  renderEdadDev(devEdadActual);
   try {
-    const res = await api('GET','desarrollo_cdc',null,`?paciente_id=eq.${pacienteActual.id}`);
-    devDatos = {};
-    res.forEach(r => { devDatos[r.clave] = r.logrado; });
-  } catch(e) { devDatos = {}; }
+    const res = await api('GET','desarrollo_cdc',null,`?paciente_id=eq.${pacienteId}&select=id,clave,logrado`);
+    if (!pacienteActual || pacienteActual.id !== pacienteId) return; // se cambió de paciente
+    res.forEach(r => { if (r.logrado) devDatos[r.clave] = true; });
+    devIdsGuardados = res.map(r => r.id);
+    devCargadoPara = pacienteId;
+  } catch(e) {
+    if (!pacienteActual || pacienteActual.id !== pacienteId) return;
+    alert('⚠️ No se pudieron cargar los hitos de desarrollo de este paciente.\n\nRecarga la página antes de editarlos (si guardas ahora podrías borrar lo registrado).\n\nDetalle: ' + e.message);
+  }
 
   renderEdadDev(devEdadActual);
 }
@@ -6463,17 +6475,41 @@ function renderProgress(edad) {
 
 async function guardarDesarrollo(btn) {
   if (!pacienteActual) return;
+  const pacienteId = pacienteActual.id;
+  if (devCargadoPara !== pacienteId) {
+    alert('⚠️ Los hitos de desarrollo de este paciente no terminaron de cargar correctamente.\n\nPara no borrar datos, recarga la página y vuelve a intentarlo.');
+    return;
+  }
   const orig = btn.textContent;
   btn.disabled = true;
   btn.textContent = '⏳ Guardando...';
   try {
-    // Delete existing and re-insert
-    await api('DELETE','desarrollo_cdc',null,`?paciente_id=eq.${pacienteActual.id}`);
+    // 1) Primero se guardan los hitos nuevos (todos en una sola llamada).
+    //    Si esto falla, lo anterior sigue intacto en la base.
     const rows = Object.entries(devDatos)
       .filter(([k, v]) => v)
-      .map(([k]) => ({ paciente_id: pacienteActual.id, clave: k, logrado: true }));
+      .map(([k]) => ({ paciente_id: pacienteId, clave: k, logrado: true }));
+    let nuevos = [];
     if (rows.length) {
-      for (const row of rows) await api('POST','desarrollo_cdc',row);
+      nuevos = await api('POST','desarrollo_cdc',rows);
+      if (!Array.isArray(nuevos) || nuevos.length !== rows.length) {
+        throw new Error('La base de datos no confirmó el guardado de los hitos.');
+      }
+    }
+    // 2) Después se borran SOLO los renglones anteriores, por su id.
+    //    Si esto fallara, quedarían repetidos (no se pierde nada) y se limpian en el siguiente guardado.
+    const anteriores = devIdsGuardados.slice();
+    devIdsGuardados = nuevos.map(r => r.id);
+    if (anteriores.length) {
+      try {
+        for (let i = 0; i < anteriores.length; i += 200) {
+          const lote = anteriores.slice(i, i + 200);
+          await api('DELETE','desarrollo_cdc',null,`?paciente_id=eq.${pacienteId}&id=in.(${lote.join(',')})`);
+        }
+      } catch(eDel) {
+        devIdsGuardados = devIdsGuardados.concat(anteriores);
+        console.warn('No se pudieron limpiar renglones anteriores de desarrollo:', eDel);
+      }
     }
     btn.textContent = '✅ Guardado';
     btn.style.background = 'var(--green-d)';
